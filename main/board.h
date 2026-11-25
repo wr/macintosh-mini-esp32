@@ -28,6 +28,12 @@ uint16_t *board_lcd_framebuffer(void);	/* panel layout, RGB565, PSRAM */
 void board_lcd_flush(int first_row, int last_row);	/* write cached rows back for scanout */
 void board_backlight(int percent);
 
+/* The classic Mac sound rate, 22254.5 Hz */
+#define BOARD_AUDIO_RATE 22254
+bool board_audio_init(void);
+void board_audio_write(const int16_t *stereo, int frames);
+void board_audio_volume(int percent);
+
 #ifdef __cplusplus
 }
 #endif

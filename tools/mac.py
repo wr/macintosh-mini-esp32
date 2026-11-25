@@ -5,6 +5,8 @@
     python3 tools/mac.py click 20 10         click at a point (Mac pixels)
     python3 tools/mac.py move 320 240
     python3 tools/mac.py key 36              press an ADB key (36 = Return)
+    python3 tools/mac.py type "System"       type text (US keyboard)
+    python3 tools/mac.py cmd o               press Command-O
     python3 tools/mac.py log 30              print 30 seconds of the board's log
 
 Needs pyserial. Opening the port leaves the board running: both control lines
@@ -47,10 +49,14 @@ def open_port(path):
     port.dtr = False
     port.rts = False
     port.open()
+    # The bridge drops the first bytes after the port opens; send a blank line first.
+    time.sleep(0.3)
+    port.write(b"\n")
+    time.sleep(0.1)
     return port
 
 
-def command(port, text, wait=3.0):
+def command(port, text, wait=10.0):
     port.reset_input_buffer()
     port.write((text + "\n").encode())
     end = time.time() + wait
@@ -128,6 +134,8 @@ def main():
         s.add_argument("y", type=int)
     for name in ("key", "keydown", "keyup"):
         sub.add_parser(name).add_argument("code", type=int)
+    sub.add_parser("type").add_argument("text")
+    sub.add_parser("cmd").add_argument("letter")
     sub.add_parser("down")
     sub.add_parser("up")
     sub.add_parser("log").add_argument("seconds", type=float)
@@ -141,7 +149,7 @@ def main():
             sys.stdout.write(port.read(4096).decode("utf-8", "replace"))
             sys.stdout.flush()
     else:
-        args = [str(v) for k, v in vars(a).items() if k in ("x", "y", "code")]
+        args = [str(v) for k, v in vars(a).items() if k in ("x", "y", "code", "text", "letter")]
         ok = command(port, " ".join([a.cmd] + args))
         if not ok:
             sys.exit("The board didn't answer.")

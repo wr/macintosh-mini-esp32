@@ -1,0 +1,44 @@
+# Macintosh Mini ESP32
+
+Firmware that runs Basilisk II on a Waveshare ESP32-P4-NANO with the Macintosh Mini's 2.8-inch DPI
+screen. Sister project of github.com/wr/macintosh-mini (the Raspberry Pi build).
+
+**This file is current state only. Edit it in place; never append dated entries.**
+
+## Rules
+- Upstream Basilisk II lives in `third_party/macemu` (git submodule, kanjitalk755/macemu, pinned to
+  the same commit as the Pi build's `MACEMU_COMMIT`). Never edit files there. Everything specific to
+  the ESP32 goes in `main/`.
+- Never commit Apple files: ROMs, disk images, chimes. They live on the memory card.
+- Licence: GPL-2.0-or-later, every new file starts with an SPDX line.
+
+## Commands
+```sh
+. ~/esp/esp-idf-v5.5.6/export.sh        # ESP-IDF 5.5.6 or later; 5.5.1 can't run on P4 rev 3.1
+idf.py build
+idf.py -p /dev/cu.usbmodem* flash
+python3 tools/mac.py shot screen.png    # screenshot over USB (needs pyserial)
+python3 tools/mac.py log 20             # 20 seconds of log without resetting the board
+```
+The serial link runs at 921600 baud. The board's USB-serial bridge resets the P4 when DTR and RTS
+change one at a time, so open the port the way `tools/mac.py` does, not with a plain terminal.
+
+## Layout
+```
+main/main_esp32.cpp      start-up, Mac RAM and ROM, interrupts, 60 Hz tick, 68k task on core 1
+main/video_esp32.cpp     Mac frame buffer -> RGB565, rotated into the portrait panel
+main/audio_esp32.cpp     Mac sound and the startup chime
+main/sys_esp32.cpp       disk images on the card
+main/prefs_esp32.cpp     settings file on the card (Basilisk II prefs format), defaults
+main/control.cpp         USB control link: screenshots, mouse, keys
+main/board_*.c           the NANO's screen port, card slot and codec
+tools/gen_cpu.sh         builds upstream's 68k code generators for the build machine
+docs/wiring.md           screen wiring
+```
+
+## How it fits
+- Classic UAE 68040 core in memory-banks mode (no direct addressing). Mac RAM, ROM and frame
+  buffer are in PSRAM. The 256 KB bank table stays in on-chip RAM; the 256 KB opcode table is moved
+  to PSRAM from `sysdeps.h` because both don't fit.
+- Core 1 runs only the 68k. Core 0 runs the tick, video, sound and control tasks.
+- Sound is fixed at 16-bit stereo, 22254.5 Hz.

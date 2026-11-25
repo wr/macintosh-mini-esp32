@@ -18,6 +18,7 @@
 #include "video.h"
 #include "board.h"
 #include "control.h"
+#include "audio_esp32.h"
 
 #include <dirent.h>
 #include <strings.h>
@@ -216,6 +217,9 @@ extern "C" void app_main(void)
 		ESP_LOGE(TAG, "%s", GetString(STR_NO_SD_CARD_ERR));
 		return;
 	}
+
+	audio_board_init();
+	audio_play_chime(BOARD_CARD_DIR "/chime.wav");
 
 	int argc = 0;
 	char **argv = NULL;

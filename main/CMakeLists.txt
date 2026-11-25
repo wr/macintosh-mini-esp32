@@ -18,6 +18,8 @@ set(OURS
     video_esp32.cpp
     user_strings_esp32.cpp
     control.cpp
+    audio_esp32.cpp
+    board_audio.c
     board_card.c
     board_lcd.c)
 
@@ -27,7 +29,7 @@ set(CORE
     ${B2}/xpram.cpp ${B2}/timer.cpp ${B2}/adb.cpp ${B2}/serial.cpp ${B2}/ether.cpp
     ${B2}/sony.cpp ${B2}/disk.cpp ${B2}/cdrom.cpp ${B2}/scsi.cpp ${B2}/video.cpp
     ${B2}/audio.cpp ${B2}/user_strings.cpp
-    ${B2}/dummy/audio_dummy.cpp ${B2}/dummy/clip_dummy.cpp ${B2}/dummy/ether_dummy.cpp
+    ${B2}/dummy/clip_dummy.cpp ${B2}/dummy/ether_dummy.cpp
     ${B2}/dummy/scsi_dummy.cpp ${B2}/dummy/serial_dummy.cpp
     ${B2}/uae_cpu/basilisk_glue.cpp ${B2}/uae_cpu/memory.cpp ${B2}/uae_cpu/newcpu.cpp
     ${B2}/uae_cpu/readcpu.cpp ${B2}/uae_cpu/fpu/fpu_ieee.cpp
@@ -36,7 +38,7 @@ set(CORE
 idf_component_register(
     SRCS ${OURS} ${CORE}
     INCLUDE_DIRS . ${B2}/include ${B2}/uae_cpu ${GEN}
-    REQUIRES esp_lcd esp_driver_ledc esp_driver_gpio esp_driver_sdmmc esp_driver_uart
+    REQUIRES esp_lcd esp_driver_ledc esp_driver_gpio esp_driver_sdmmc esp_driver_uart esp_driver_i2s esp_driver_i2c
              sdmmc fatfs vfs esp_timer esp_mm)
 
 # Upstream code: quiet, fast, and no type-punning assumptions

@@ -83,10 +83,57 @@ static void screenshot(void)
 	xSemaphoreGive(out_lock);
 }
 
+/* US keyboard: ASCII -> ADB key code, high bit = needs Shift */
+static int adb_for_char(char c)
+{
+	static const char lower[] = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.";
+	static const char upper[] = "ASDFHGZXCV\0BQWERYT!@#$^%+(&_*)}OU{IP\0LJ\"K:|<?NM>";
+	if (c == ' ') return 49;
+	if (c == '\n') return 36;
+	if (c == '\t') return 48;
+	for (int i = 0; i < (int)sizeof(lower) - 1; i++) {
+		if (lower[i] && lower[i] == c) return i;
+		if (upper[i] && upper[i] == c) return i | 0x100;
+	}
+	if (c == '`') return 50;
+	if (c == '~') return 50 | 0x100;
+	return -1;
+}
+
+static void tap(int code)
+{
+	ADBKeyDown(code);
+	vTaskDelay(pdMS_TO_TICKS(40));
+	ADBKeyUp(code);
+	vTaskDelay(pdMS_TO_TICKS(40));
+}
+
+/* "type hello" types text; "cmd o" presses Command-O */
+static void type_text(const char *s)
+{
+	for (; *s; s++) {
+		int k = adb_for_char(*s);
+		if (k < 0) continue;
+		if (k & 0x100) ADBKeyDown(56);
+		tap(k & 0xff);
+		if (k & 0x100) ADBKeyUp(56);
+	}
+}
+
 static void handle(char *line)
 {
 	int a, b;
 	if (strcmp(line, "shot") == 0) screenshot();
+	else if (strncmp(line, "type ", 5) == 0) type_text(line + 5);
+	else if (strncmp(line, "cmd ", 4) == 0 && line[4]) {
+		int k = adb_for_char(line[4]);
+		if (k >= 0) {
+			ADBKeyDown(55);
+			vTaskDelay(pdMS_TO_TICKS(40));
+			tap(k & 0xff);
+			ADBKeyUp(55);
+		}
+	}
 	else if (sscanf(line, "move %d %d", &a, &b) == 2) ADBMouseMoved(a, b);
 	else if (sscanf(line, "click %d %d", &a, &b) == 2) {
 		ADBMouseMoved(a, b);
