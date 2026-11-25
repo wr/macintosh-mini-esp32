@@ -1,0 +1,163 @@
+/*
+ * net.c - Wi-Fi through the ESP32-C5 radio, and the clock from the internet
+ *
+ * The C5 runs Espressif's ESP-Hosted firmware and talks to the P4 over SDIO
+ * (GPIO 14-19, reset on 54). The network name and password are stored in
+ * the board's flash (NVS), set over the USB link with tools/mac.py wifi.
+ * Once connected, SNTP sets the clock; the Mac reads it every second.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#include "net.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_netif_sntp.h"
+#include "esp_wifi.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+
+static const char *TAG = "net";
+#define NVS_NS "net"
+
+static bool started;
+static volatile bool connected;
+static char ip_text[20];
+
+static void load_tz(void)
+{
+	char tz[64] = "UTC0";
+	nvs_handle_t h;
+	if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+		size_t n = sizeof(tz);
+		nvs_get_str(h, "tz", tz, &n);
+		nvs_close(h);
+	}
+	setenv("TZ", tz, 1);
+	tzset();
+}
+
+static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+	if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+		esp_wifi_connect();
+	} else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+		connected = false;
+		ESP_LOGW(TAG, "Wi-Fi disconnected; retrying");
+		esp_wifi_connect();
+	} else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+		ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
+		snprintf(ip_text, sizeof(ip_text), IPSTR, IP2STR(&e->ip_info.ip));
+		connected = true;
+		ESP_LOGI(TAG, "on Wi-Fi as %s", ip_text);
+	}
+}
+
+static void on_time(struct timeval *tv)
+{
+	time_t now = tv->tv_sec;
+	struct tm local;
+	localtime_r(&now, &local);
+	char text[40];
+	strftime(text, sizeof(text), "%Y-%m-%d %H:%M %Z", &local);
+	ESP_LOGI(TAG, "clock set: %s", text);
+}
+
+static bool load_credentials(wifi_config_t *cfg)
+{
+	nvs_handle_t h;
+	if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return false;
+	size_t ssid_len = sizeof(cfg->sta.ssid), pass_len = sizeof(cfg->sta.password);
+	bool ok = nvs_get_str(h, "ssid", (char *)cfg->sta.ssid, &ssid_len) == ESP_OK;
+	if (ok && nvs_get_str(h, "pass", (char *)cfg->sta.password, &pass_len) != ESP_OK)
+		cfg->sta.password[0] = 0;
+	nvs_close(h);
+	return ok && cfg->sta.ssid[0];
+}
+
+static void start(void)
+{
+	wifi_config_t cfg = {0};
+	if (!load_credentials(&cfg)) {
+		ESP_LOGI(TAG, "no Wi-Fi network saved");
+		return;
+	}
+	if (!started) {
+		esp_netif_create_default_wifi_sta();
+		wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+		if (esp_wifi_init(&init) != ESP_OK) {
+			ESP_LOGE(TAG, "the C5 radio didn't answer");
+			return;
+		}
+		esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL);
+		esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL);
+		esp_wifi_set_mode(WIFI_MODE_STA);
+
+		esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+		sntp.sync_cb = on_time;
+		esp_netif_sntp_init(&sntp);
+	}
+	cfg.sta.threshold.authmode = cfg.sta.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+	cfg.sta.pmf_cfg.capable = true;
+	esp_wifi_set_config(WIFI_IF_STA, &cfg);
+	if (!started) {
+		esp_wifi_start();
+		started = true;
+	} else {
+		esp_wifi_disconnect();
+		esp_wifi_connect();
+	}
+	ESP_LOGI(TAG, "joining \"%s\"", (char *)cfg.sta.ssid);
+}
+
+void net_init(void)
+{
+	esp_err_t err = nvs_flash_init();
+	if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+		nvs_flash_erase();
+		nvs_flash_init();
+	}
+	load_tz();
+	esp_netif_init();
+	esp_event_loop_create_default();
+	start();
+}
+
+bool net_set_network(const char *ssid, const char *pass)
+{
+	nvs_handle_t h;
+	if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return false;
+	bool ok = nvs_set_str(h, "ssid", ssid) == ESP_OK && nvs_set_str(h, "pass", pass) == ESP_OK &&
+	          nvs_commit(h) == ESP_OK;
+	nvs_close(h);
+	if (ok) start();
+	return ok;
+}
+
+bool net_set_timezone(const char *tz)
+{
+	nvs_handle_t h;
+	if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return false;
+	bool ok = nvs_set_str(h, "tz", tz) == ESP_OK && nvs_commit(h) == ESP_OK;
+	nvs_close(h);
+	if (ok) load_tz();
+	return ok;
+}
+
+int net_status(char *out, int size)
+{
+	time_t now = time(NULL);
+	struct tm local;
+	localtime_r(&now, &local);
+	char clock[40];
+	strftime(clock, sizeof(clock), "%Y-%m-%d %H:%M:%S %Z", &local);
+	wifi_ap_record_t ap;
+	if (connected && esp_wifi_sta_get_ap_info(&ap) == ESP_OK)
+		return snprintf(out, size, "@NET on \"%s\" %s signal %d dBm, clock %s\n", (char *)ap.ssid, ip_text, ap.rssi, clock);
+	return snprintf(out, size, "@NET %s, clock %s\n", started ? "not connected" : "no network saved", clock);
+}

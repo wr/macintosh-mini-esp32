@@ -19,6 +19,7 @@
 #include "board.h"
 #include "control.h"
 #include "audio_esp32.h"
+#include "net.h"
 
 #include <dirent.h>
 #include <strings.h>
@@ -218,6 +219,7 @@ extern "C" void app_main(void)
 		return;
 	}
 
+	net_init();	/* after the card: the C5 link shares the SD controller */
 	audio_board_init();
 	audio_play_chime(BOARD_CARD_DIR "/chime.wav");
 

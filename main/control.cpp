@@ -15,6 +15,9 @@
  *   type TEXT         type text on a US keyboard
  *   cmd X             press Command-X
  *   chime             play chime.wav from the card
+ *   wifi SSID PASS    save a Wi-Fi network (both hex-encoded) and join it
+ *   tz TZ             set the time zone (POSIX TZ string)
+ *   net               "@NET ..." Wi-Fi and clock status
  *   ping              "@PONG"
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -25,6 +28,7 @@
 #include "video_esp32.h"
 #include "audio_esp32.h"
 #include "board.h"
+#include "net.h"
 
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
@@ -125,6 +129,32 @@ static void type_text(const char *s)
 	}
 }
 
+/* "wifi <hex ssid> <hex password>": hex so spaces and quotes survive. The
+ * password is never printed. */
+static bool unhex(const char *in, char *out, size_t size)
+{
+	size_t n = 0;
+	while (in[0] && in[1] && in[0] != ' ' && n + 1 < size) {
+		unsigned v;
+		if (sscanf(in, "%2x", &v) != 1) return false;
+		out[n++] = (char)v;
+		in += 2;
+	}
+	out[n] = 0;
+	return true;
+}
+
+static void set_wifi(const char *args)
+{
+	char ssid[33], pass[65];
+	const char *sp = strchr(args, ' ');
+	bool ok = unhex(args, ssid, sizeof(ssid)) && (!sp || unhex(sp + 1, pass, sizeof(pass)));
+	if (!sp) pass[0] = 0;
+	ok = ok && ssid[0] && net_set_network(ssid, pass);
+	memset(pass, 0, sizeof(pass));
+	if (!ok) out("@ERR wifi\n", 10);
+}
+
 static void handle(char *line)
 {
 	int a, b;
@@ -155,6 +185,13 @@ static void handle(char *line)
 		ADBKeyDown(a);
 		vTaskDelay(pdMS_TO_TICKS(60));
 		ADBKeyUp(a);
+	}
+	else if (strncmp(line, "wifi ", 5) == 0) set_wifi(line + 5);
+	else if (strncmp(line, "tz ", 3) == 0) net_set_timezone(line + 3);
+	else if (strcmp(line, "net") == 0) {
+		char s[160];
+		int n = net_status(s, sizeof(s));
+		out(s, n);
 	}
 	else if (strcmp(line, "chime") == 0) audio_play_chime(BOARD_CARD_DIR "/chime.wav");
 	else if (strcmp(line, "ping") == 0) out("@PONG\n", 6);

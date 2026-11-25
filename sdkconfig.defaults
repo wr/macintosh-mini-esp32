@@ -32,3 +32,7 @@ CONFIG_ESP_CONSOLE_UART_BAUDRATE=921600
 
 # LCD driver interrupts stay working while the card or flash is busy
 CONFIG_LCD_RGB_ISR_IRAM_SAFE=y
+
+# Wi-Fi through the board's ESP32-C5 running ESP-Hosted, over SDIO slot 1
+# (GPIO 14-19, reset on 54; the component's ESP32-P4 defaults match the NANO)
+CONFIG_SLAVE_IDF_TARGET_ESP32C5=y

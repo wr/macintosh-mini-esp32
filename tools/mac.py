@@ -8,6 +8,9 @@
     python3 tools/mac.py type "System"       type text (US keyboard)
     python3 tools/mac.py cmd o               press Command-O
     python3 tools/mac.py log 30              print 30 seconds of the board's log
+    python3 tools/mac.py wifi "Network"      save a Wi-Fi network (asks for the password)
+    python3 tools/mac.py tz EST5EDT,M3.2.0,M11.1.0   set the time zone
+    python3 tools/mac.py net                 Wi-Fi and clock status
 
 Needs pyserial. Opening the port leaves the board running: both control lines
 are set together, so the USB-serial bridge never pulses reset.
@@ -137,6 +140,9 @@ def main():
     sub.add_parser("type").add_argument("text")
     sub.add_parser("cmd").add_argument("letter")
     sub.add_parser("chime")
+    sub.add_parser("wifi").add_argument("ssid")
+    sub.add_parser("tz").add_argument("tz")
+    sub.add_parser("net")
     sub.add_parser("down")
     sub.add_parser("up")
     sub.add_parser("log").add_argument("seconds", type=float)
@@ -144,13 +150,29 @@ def main():
     port = open_port(a.port)
     if a.cmd == "shot":
         shot(port, a.png)
+    elif a.cmd == "wifi":
+        import getpass
+        password = getpass.getpass("Password for %s (blank if open): " % a.ssid)
+        line = "wifi %s %s" % (a.ssid.encode().hex(), password.encode().hex())
+        if not command(port, line.rstrip()):
+            sys.exit("The board didn't save the network.")
+        print("Saved. The board is joining %s." % a.ssid)
+    elif a.cmd == "net":
+        port.reset_input_buffer()
+        port.write(b"net\n")
+        end = time.time() + 5
+        buf = b""
+        while time.time() < end and b"@NET" not in buf:
+            buf += port.read(4096)
+        line = [l for l in buf.split(b"\n") if l.startswith(b"@NET")]
+        print(line[0][5:].decode() if line else "No answer.")
     elif a.cmd == "log":
         end = time.time() + a.seconds
         while time.time() < end:
             sys.stdout.write(port.read(4096).decode("utf-8", "replace"))
             sys.stdout.flush()
     else:
-        args = [str(v) for k, v in vars(a).items() if k in ("x", "y", "code", "text", "letter")]
+        args = [str(v) for k, v in vars(a).items() if k in ("x", "y", "code", "text", "letter", "tz")]
         ok = command(port, " ".join([a.cmd] + args))
         if not ok:
             sys.exit("The board didn't answer.")

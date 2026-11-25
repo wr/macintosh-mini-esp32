@@ -20,6 +20,7 @@ set(OURS
     control.cpp
     audio_esp32.cpp
     board_audio.c
+    net.c
     board_card.c
     board_lcd.c)
 
@@ -39,9 +40,12 @@ idf_component_register(
     SRCS ${OURS} ${CORE}
     INCLUDE_DIRS . ${B2}/include ${B2}/uae_cpu ${GEN}
     REQUIRES esp_lcd esp_driver_ledc esp_driver_gpio esp_driver_sdmmc esp_driver_uart esp_driver_i2s esp_driver_i2c
-             sdmmc fatfs vfs esp_timer esp_mm)
+             sdmmc fatfs vfs esp_timer esp_mm
+             esp_wifi esp_netif esp_event nvs_flash)
 
 # Upstream code: quiet, fast, and no type-punning assumptions
 set_source_files_properties(${CORE} PROPERTIES COMPILE_OPTIONS "-w;-O2;-fno-strict-aliasing")
+set_source_files_properties(${B2}/uae_cpu/memory.cpp PROPERTIES COMPILE_OPTIONS
+    "-w;-O2;-fno-strict-aliasing;-include;${CMAKE_CURRENT_LIST_DIR}/psram_tables.h")
 target_compile_definitions(${COMPONENT_LIB} PRIVATE FPU_IEEE=1 EMULATED_68K=1)
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-variable -Wno-missing-field-initializers)

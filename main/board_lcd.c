@@ -27,9 +27,9 @@ static const char *TAG = "lcd";
 #define PIN_PCLK 47
 #define PIN_DE 48
 #define PIN_BACKLIGHT 46
-/* GPIO 6 (blue bit 1) is also wired to the C5 radio's IO2, so the radio is
- * held in reset while the screen uses it. */
-#define PIN_C5_RESET 54
+/* GPIO 6 (blue bit 1) is also wired to the C5 radio's IO2. On the C5 that
+ * pin is only JTAG TMS: it doesn't pick the boot mode and isn't part of the
+ * SDIO link, so the screen and Wi-Fi can share it. */
 
 static const int data_pins[16] = {
 	6, 2, 3, 4, 5,          /* B1..B5 -> D0..D4 */
@@ -71,10 +71,6 @@ static void backlight_init(void)
 
 bool board_lcd_init(void)
 {
-	gpio_reset_pin(PIN_C5_RESET);
-	gpio_set_direction(PIN_C5_RESET, GPIO_MODE_OUTPUT);
-	gpio_set_level(PIN_C5_RESET, 0);
-
 	backlight_init();
 
 	esp_lcd_rgb_panel_config_t cfg = {
