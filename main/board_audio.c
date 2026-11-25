@@ -2,8 +2,7 @@
  * board_audio.c - the NANO's speaker: ES8311 codec on I2C (GPIO 7/8) and
  * I2S (MCLK 13, BCLK 12, LRCK 10, DOUT 9), NS4150B amp switched by GPIO 53.
  *
- * Output is 16-bit stereo at the classic Mac rate (22254.5 Hz), so Mac sound
- * and the startup chime need no resampling.
+ * Output is 16-bit stereo at 22050 Hz (see BOARD_AUDIO_RATE).
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */

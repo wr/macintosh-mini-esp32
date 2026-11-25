@@ -136,6 +136,7 @@ def main():
         sub.add_parser(name).add_argument("code", type=int)
     sub.add_parser("type").add_argument("text")
     sub.add_parser("cmd").add_argument("letter")
+    sub.add_parser("chime")
     sub.add_parser("down")
     sub.add_parser("up")
     sub.add_parser("log").add_argument("seconds", type=float)

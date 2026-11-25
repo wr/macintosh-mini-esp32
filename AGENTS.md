@@ -41,4 +41,5 @@ docs/wiring.md           screen wiring
   buffer are in PSRAM. The 256 KB bank table stays in on-chip RAM; the 256 KB opcode table is moved
   to PSRAM from `sysdeps.h` because both don't fit.
 - Core 1 runs only the 68k. Core 0 runs the tick, video, sound and control tasks.
-- Sound is fixed at 16-bit stereo, 22254.5 Hz.
+- Sound is 16-bit stereo. The Mac sees 22254.5 Hz; the speaker runs at 22050 Hz because the ES8311
+  has no clock setting for 22254.5.

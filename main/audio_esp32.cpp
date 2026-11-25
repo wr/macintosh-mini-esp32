@@ -1,8 +1,8 @@
 /*
  * audio_esp32.cpp - Mac sound out of the board's speaker
  *
- * One format: 16-bit stereo at 22254.5 Hz, the rate Macs have used since
- * 1984. A task on core 0 asks the Mac for each block through the audio
+ * One format: 16-bit stereo. The Mac is told 22254.5 Hz, the rate Macs have
+ * used since 1984; the speaker plays it at 22050 Hz. A task on core 0 asks the Mac for each block through the audio
  * interrupt, then hands it to the codec, whose blocking write keeps time.
  *
  * Also plays the startup chime (chime.wav on the card) before the Mac starts.
@@ -138,7 +138,7 @@ void audio_set_speaker_volume(uint32 vol) { speaker_volume = clamp_volume(vol); 
 static uint32 le32(const uint8 *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32)p[3] << 24; }
 static uint16 le16(const uint8 *p) { return (uint16)(p[0] | p[1] << 8); }
 
-/* Play a 16-bit PCM WAV (mono or stereo, Mac rate) from the card, if there is one. */
+/* Play a 16-bit PCM WAV (mono or stereo, about 22 kHz) from the card, if there is one. */
 void audio_play_chime(const char *path)
 {
 	if (!speaker_ok) return;

@@ -12,6 +12,9 @@
  *   click X Y         move, press, release
  *   key N             press and release ADB key code N (decimal)
  *   keydown N / keyup N
+ *   type TEXT         type text on a US keyboard
+ *   cmd X             press Command-X
+ *   chime             play chime.wav from the card
  *   ping              "@PONG"
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -20,6 +23,8 @@
 #include "adb.h"
 #include "control.h"
 #include "video_esp32.h"
+#include "audio_esp32.h"
+#include "board.h"
 
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
@@ -151,6 +156,7 @@ static void handle(char *line)
 		vTaskDelay(pdMS_TO_TICKS(60));
 		ADBKeyUp(a);
 	}
+	else if (strcmp(line, "chime") == 0) audio_play_chime(BOARD_CARD_DIR "/chime.wav");
 	else if (strcmp(line, "ping") == 0) out("@PONG\n", 6);
 	else return;
 	if (strcmp(line, "shot") != 0) out("@OK\n", 4);
