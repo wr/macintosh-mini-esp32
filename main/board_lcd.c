@@ -1,0 +1,133 @@
+/*
+ * board_lcd.c - the Pi's Waveshare 2.8inch DPI LCD on the P4's parallel RGB port
+ *
+ * The panel needs no init commands (Waveshare's Pi overlays only set pins and
+ * timing). Bench wiring: RGB565 in DE mode, no sync wires; the two unused
+ * low colour bits (B0, R0) are tied to ground. See docs/wiring.md.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#include "board.h"
+
+#include <string.h>
+
+#include "driver/gpio.h"
+#include "driver/ledc.h"
+#include "esp_cache.h"
+#include "esp_lcd_panel_ops.h"
+#include "esp_lcd_panel_rgb.h"
+#include "esp_log.h"
+
+static const char *TAG = "lcd";
+
+/* Timing from Waveshare's 28DPI-DTBO overlays: 26.88 MHz, 640 x 700, ~60 Hz */
+#define LCD_PCLK_HZ 26880000
+#define LCD_BOUNCE_LINES 10
+
+#define PIN_PCLK 47
+#define PIN_DE 48
+#define PIN_BACKLIGHT 46
+/* GPIO 6 (blue bit 1) is also wired to the C5 radio's IO2, so the radio is
+ * held in reset while the screen uses it. */
+#define PIN_C5_RESET 54
+
+static const int data_pins[16] = {
+	6, 2, 3, 4, 5,          /* B1..B5 -> D0..D4 */
+	20, 21, 22, 23, 24, 25, /* G0..G5 -> D5..D10 */
+	36, 26, 27, 32, 33,     /* R1..R5 -> D11..D15 */
+};
+
+static esp_lcd_panel_handle_t panel;
+static uint16_t *fb;
+static bool backlight_ready;
+
+void board_backlight(int percent)
+{
+	if (!backlight_ready) return;
+	if (percent < 0) percent = 0;
+	if (percent > 100) percent = 100;
+	ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 1023u * (uint32_t)percent / 100u);
+	ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+}
+
+static void backlight_init(void)
+{
+	const ledc_timer_config_t timer = {
+		.speed_mode = LEDC_LOW_SPEED_MODE,
+		.duty_resolution = LEDC_TIMER_10_BIT,
+		.timer_num = LEDC_TIMER_0,
+		.freq_hz = 1000, /* same 1 kHz the Pi build uses */
+		.clk_cfg = LEDC_AUTO_CLK,
+	};
+	const ledc_channel_config_t channel = {
+		.gpio_num = PIN_BACKLIGHT,
+		.speed_mode = LEDC_LOW_SPEED_MODE,
+		.channel = LEDC_CHANNEL_0,
+		.timer_sel = LEDC_TIMER_0,
+		.duty = 0,
+	};
+	backlight_ready = ledc_timer_config(&timer) == ESP_OK && ledc_channel_config(&channel) == ESP_OK;
+}
+
+bool board_lcd_init(void)
+{
+	gpio_reset_pin(PIN_C5_RESET);
+	gpio_set_direction(PIN_C5_RESET, GPIO_MODE_OUTPUT);
+	gpio_set_level(PIN_C5_RESET, 0);
+
+	backlight_init();
+
+	esp_lcd_rgb_panel_config_t cfg = {
+		.clk_src = LCD_CLK_SRC_DEFAULT,
+		.timings = {
+			.pclk_hz = LCD_PCLK_HZ,
+			.h_res = BOARD_PANEL_W,
+			.v_res = BOARD_PANEL_H,
+			.hsync_pulse_width = 30,
+			.hsync_back_porch = 65,
+			.hsync_front_porch = 65,
+			.vsync_pulse_width = 10,
+			.vsync_back_porch = 25,
+			.vsync_front_porch = 25,
+			/* the overlay's pixelclk-active = 0: data changes on the falling edge */
+			.flags.pclk_active_neg = 1,
+		},
+		.data_width = 16,
+		.bits_per_pixel = 16,
+		.num_fbs = 1,
+		.bounce_buffer_size_px = LCD_BOUNCE_LINES * BOARD_PANEL_W,
+		.dma_burst_size = 64,
+		.hsync_gpio_num = -1,
+		.vsync_gpio_num = -1,
+		.de_gpio_num = PIN_DE,
+		.pclk_gpio_num = PIN_PCLK,
+		.disp_gpio_num = -1,
+		.flags.fb_in_psram = 1,
+		.flags.bb_invalidate_cache = 1,
+	};
+	for (int i = 0; i < SOC_LCDCAM_RGB_DATA_WIDTH; i++)
+		cfg.data_gpio_nums[i] = i < 16 ? data_pins[i] : -1;
+
+	esp_err_t err = esp_lcd_new_rgb_panel(&cfg, &panel);
+	if (err == ESP_OK) err = esp_lcd_panel_reset(panel);
+	if (err == ESP_OK) err = esp_lcd_panel_init(panel);
+	if (err == ESP_OK) err = esp_lcd_rgb_panel_get_frame_buffer(panel, 1, (void **)&fb);
+	if (err != ESP_OK || !fb) {
+		ESP_LOGE(TAG, "RGB panel setup failed: %s", esp_err_to_name(err));
+		return false;
+	}
+	memset(fb, 0, BOARD_PANEL_W * BOARD_PANEL_H * 2);
+	board_lcd_flush(0, BOARD_PANEL_H);
+	board_backlight(100);
+	ESP_LOGI(TAG, "panel up: %dx%d at %d Hz pixel clock", BOARD_PANEL_W, BOARD_PANEL_H, LCD_PCLK_HZ);
+	return true;
+}
+
+uint16_t *board_lcd_framebuffer(void) { return fb; }
+
+void board_lcd_flush(int first_row, int last_row)
+{
+	if (!fb || last_row <= first_row) return;
+	esp_cache_msync(fb + first_row * BOARD_PANEL_W, (size_t)(last_row - first_row) * BOARD_PANEL_W * 2,
+	                ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+}

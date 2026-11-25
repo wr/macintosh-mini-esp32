@@ -1,0 +1,45 @@
+# Our ESP32 layer plus upstream Basilisk II's portable core, compiled as one component.
+set(B2 ${CMAKE_CURRENT_LIST_DIR}/../third_party/macemu/BasiliskII/src)
+set(GEN ${CMAKE_BINARY_DIR}/gencpu)
+
+execute_process(
+    COMMAND sh ${CMAKE_CURRENT_LIST_DIR}/../tools/gen_cpu.sh ${B2}/uae_cpu ${GEN}
+    RESULT_VARIABLE gen_result)
+if(gen_result)
+    message(FATAL_ERROR "generating the 68k interpreter failed")
+endif()
+
+set(OURS
+    main_esp32.cpp
+    timer_esp32.cpp
+    sys_esp32.cpp
+    prefs_esp32.cpp
+    xpram_esp32.cpp
+    video_esp32.cpp
+    user_strings_esp32.cpp
+    control.cpp
+    board_card.c
+    board_lcd.c)
+
+set(CORE
+    ${B2}/main.cpp ${B2}/prefs.cpp ${B2}/prefs_items.cpp ${B2}/rom_patches.cpp
+    ${B2}/slot_rom.cpp ${B2}/rsrc_patches.cpp ${B2}/emul_op.cpp ${B2}/macos_util.cpp
+    ${B2}/xpram.cpp ${B2}/timer.cpp ${B2}/adb.cpp ${B2}/serial.cpp ${B2}/ether.cpp
+    ${B2}/sony.cpp ${B2}/disk.cpp ${B2}/cdrom.cpp ${B2}/scsi.cpp ${B2}/video.cpp
+    ${B2}/audio.cpp ${B2}/user_strings.cpp
+    ${B2}/dummy/audio_dummy.cpp ${B2}/dummy/clip_dummy.cpp ${B2}/dummy/ether_dummy.cpp
+    ${B2}/dummy/scsi_dummy.cpp ${B2}/dummy/serial_dummy.cpp
+    ${B2}/uae_cpu/basilisk_glue.cpp ${B2}/uae_cpu/memory.cpp ${B2}/uae_cpu/newcpu.cpp
+    ${B2}/uae_cpu/readcpu.cpp ${B2}/uae_cpu/fpu/fpu_ieee.cpp
+    ${GEN}/cpustbl.cpp ${GEN}/cpudefs.cpp ${GEN}/cpuemu.cpp)
+
+idf_component_register(
+    SRCS ${OURS} ${CORE}
+    INCLUDE_DIRS . ${B2}/include ${B2}/uae_cpu ${GEN}
+    REQUIRES esp_lcd esp_driver_ledc esp_driver_gpio esp_driver_sdmmc esp_driver_uart
+             sdmmc fatfs vfs esp_timer esp_mm)
+
+# Upstream code: quiet, fast, and no type-punning assumptions
+set_source_files_properties(${CORE} PROPERTIES COMPILE_OPTIONS "-w;-O2;-fno-strict-aliasing")
+target_compile_definitions(${COMPONENT_LIB} PRIVATE FPU_IEEE=1 EMULATED_68K=1)
+target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-variable -Wno-missing-field-initializers)

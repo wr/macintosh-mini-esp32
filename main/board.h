@@ -1,0 +1,33 @@
+/*
+ * board.h - the Waveshare ESP32-P4-NANO and the Pi's 2.8inch DPI screen
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* Where the memory card is mounted. The ROM, disk images, prefs and PRAM
+ * all live in its root folder. */
+#define BOARD_CARD_DIR "/sd"
+
+/* The panel is 480x640 portrait; the Mac sees it as 640x480 landscape. */
+#define BOARD_PANEL_W 480
+#define BOARD_PANEL_H 640
+#define BOARD_SCREEN_W 640
+#define BOARD_SCREEN_H 480
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+bool board_card_init(void);
+bool board_lcd_init(void);
+uint16_t *board_lcd_framebuffer(void);	/* panel layout, RGB565, PSRAM */
+void board_lcd_flush(int first_row, int last_row);	/* write cached rows back for scanout */
+void board_backlight(int percent);
+
+#ifdef __cplusplus
+}
+#endif

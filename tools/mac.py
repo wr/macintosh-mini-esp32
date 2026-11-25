@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Talk to a running Macintosh Mini ESP32 over its USB cable.
+
+    python3 tools/mac.py shot screen.png     save what the Mac shows
+    python3 tools/mac.py click 20 10         click at a point (Mac pixels)
+    python3 tools/mac.py move 320 240
+    python3 tools/mac.py key 36              press an ADB key (36 = Return)
+    python3 tools/mac.py log 30              print 30 seconds of the board's log
+
+Needs pyserial. Opening the port leaves the board running: both control lines
+are set together, so the USB-serial bridge never pulses reset.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+"""
+import argparse
+import base64
+import fcntl
+import glob
+import struct
+import sys
+import termios
+import time
+import zlib
+
+import serial
+
+BAUD = int(__import__("os").environ.get("MAC_BAUD", "921600"))
+
+
+class _QuietPort(serial.Serial):
+    """Change DTR and RTS in one ioctl; toggling them one at a time resets the P4."""
+
+    def _update_dtr_state(self):
+        bits = (termios.TIOCM_DTR if self._dtr_state else 0) | (termios.TIOCM_RTS if self._rts_state else 0)
+        fcntl.ioctl(self.fd, termios.TIOCMSET, struct.pack("I", bits))
+
+    _update_rts_state = _update_dtr_state
+
+
+def open_port(path):
+    port = _QuietPort()
+    port.port = path or (sorted(glob.glob("/dev/cu.usbmodem*")) + [None])[0]
+    if not port.port:
+        sys.exit("No board found on USB.")
+    port.baudrate = BAUD
+    port.timeout = 0.2
+    port.dtr = False
+    port.rts = False
+    port.open()
+    return port
+
+
+def command(port, text, wait=3.0):
+    port.reset_input_buffer()
+    port.write((text + "\n").encode())
+    end = time.time() + wait
+    buf = b""
+    while time.time() < end:
+        buf += port.read(4096)
+        if b"@OK" in buf or b"@PONG" in buf:
+            return True
+    return False
+
+
+def write_png(path, width, height, rgb_rows):
+    raw = b"".join(b"\x00" + row for row in rgb_rows)
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n")
+        f.write(chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)))
+        f.write(chunk(b"IDAT", zlib.compress(raw, 6)))
+        f.write(chunk(b"IEND", b""))
+
+
+def rgb565(v):
+    return bytes((((v >> 11) & 31) * 255 // 31, ((v >> 5) & 63) * 255 // 63, (v & 31) * 255 // 31))
+
+
+def shot(port, path):
+    port.reset_input_buffer()
+    port.write(b"shot\n")
+    end = time.time() + 90
+    head, data, buf = None, [], b""
+    while time.time() < end:
+        buf += port.read(65536)
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            line = line.strip()
+            if line.startswith(b"@SHOT"):
+                head = [int(x) for x in line.split()[1:]]
+            elif line.startswith(b"@D ") and head:
+                data.append(base64.b64decode(line[3:]))
+            elif line.startswith(b"@END") and head:
+                return save_shot(path, head, b"".join(data))
+            elif line.startswith(b"@ERR"):
+                sys.exit(line.decode())
+    sys.exit("No screenshot came back.")
+
+
+def save_shot(path, head, blob):
+    width, height, bits, row_bytes = head
+    palette = [rgb565(v) for v in struct.unpack("<256H", blob[:512])]
+    pixels = blob[512:]
+    rows = []
+    for y in range(height):
+        src = pixels[y * row_bytes:(y + 1) * row_bytes]
+        if bits == 16:
+            row = b"".join(rgb565(((p >> 10 & 31) << 11) | ((p >> 5 & 31) << 6) | (p & 31))
+                           for p in struct.unpack(">%dH" % width, src[:width * 2]))
+        else:
+            per = 8 // bits
+            mask = (1 << bits) - 1
+            row = b"".join(palette[(src[x // per] >> (8 - bits - (x % per) * bits)) & mask] for x in range(width))
+        rows.append(row)
+    write_png(path, width, height, rows)
+    print("wrote %s (%dx%d, %d-bit)" % (path, width, height, bits))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--port")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("shot").add_argument("png")
+    for name in ("click", "move"):
+        s = sub.add_parser(name)
+        s.add_argument("x", type=int)
+        s.add_argument("y", type=int)
+    for name in ("key", "keydown", "keyup"):
+        sub.add_parser(name).add_argument("code", type=int)
+    sub.add_parser("down")
+    sub.add_parser("up")
+    sub.add_parser("log").add_argument("seconds", type=float)
+    a = p.parse_args()
+    port = open_port(a.port)
+    if a.cmd == "shot":
+        shot(port, a.png)
+    elif a.cmd == "log":
+        end = time.time() + a.seconds
+        while time.time() < end:
+            sys.stdout.write(port.read(4096).decode("utf-8", "replace"))
+            sys.stdout.flush()
+    else:
+        args = [str(v) for k, v in vars(a).items() if k in ("x", "y", "code")]
+        ok = command(port, " ".join([a.cmd] + args))
+        if not ok:
+            sys.exit("The board didn't answer.")
+
+
+if __name__ == "__main__":
+    main()

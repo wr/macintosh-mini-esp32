@@ -1,0 +1,250 @@
+/*
+ * main_esp32.cpp - start-up, memory, interrupts and the 68k thread
+ *
+ * Core 1 runs only the 68k interpreter. Core 0 runs the 60 Hz tick, the
+ * video converter, sound and the USB control link.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#include "sysdeps.h"
+#include "cpu_emulation.h"
+#include "main.h"
+#include "prefs.h"
+#include "rom_patches.h"
+#include "macos_util.h"
+#include "timer.h"
+#include "user_strings.h"
+#include "xpram.h"
+#include "video.h"
+#include "board.h"
+#include "control.h"
+
+#include <dirent.h>
+#include <strings.h>
+
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+static const char *TAG = "main";
+
+int CPUType;
+bool CPUIs68060;
+int FPUType;
+bool TwentyFourBitAddressing;
+char *vde_sock;
+
+uint32 InterruptFlags = 0;
+uint16 emulated_ticks;
+bool tick_inhibit;	/* set by the core while the Mac must not get ticks */
+
+/* ---------------------------------------------------------------- alerts */
+
+void ErrorAlert(const char *text) { ESP_LOGE(TAG, "%s", text); }
+void WarningAlert(const char *text) { ESP_LOGW(TAG, "%s", text); }
+bool ChoiceAlert(const char *text, const char *pos, const char *neg)
+{
+	ESP_LOGW(TAG, "%s (answering %s)", text, neg);
+	return false;
+}
+
+void QuitEmulator(void)
+{
+	ESP_LOGW(TAG, "Mac quit; restarting");
+	SaveXPRAM();
+	vTaskDelay(pdMS_TO_TICKS(200));
+	esp_restart();
+}
+
+void FlushCodeCache(void *start, uint32 size) { (void)start; (void)size; }
+
+/* ---------------------------------------------------------------- mutexes */
+
+struct B2_mutex {
+	SemaphoreHandle_t sem;
+};
+
+B2_mutex *B2_create_mutex(void)
+{
+	B2_mutex *m = new B2_mutex;
+	m->sem = xSemaphoreCreateMutex();
+	return m;
+}
+void B2_lock_mutex(B2_mutex *m) { xSemaphoreTake(m->sem, portMAX_DELAY); }
+void B2_unlock_mutex(B2_mutex *m) { xSemaphoreGive(m->sem); }
+void B2_delete_mutex(B2_mutex *m)
+{
+	vSemaphoreDelete(m->sem);
+	delete m;
+}
+
+/* ---------------------------------------------------------------- interrupts */
+
+void SetInterruptFlag(uint32 flag) { __atomic_fetch_or(&InterruptFlags, flag, __ATOMIC_SEQ_CST); }
+void ClearInterruptFlag(uint32 flag) { __atomic_fetch_and(&InterruptFlags, ~flag, __ATOMIC_SEQ_CST); }
+
+/* Called by the interpreter every 65536 instructions. */
+void cpu_do_check_ticks(void) {}
+
+static uint8 last_xpram[XPRAM_SIZE];
+
+static void one_second(void)
+{
+	WriteMacInt32(0x20c, TimerDateTime());
+	SetInterruptFlag(INTFLAG_1HZ);
+	TriggerInterrupt();
+
+	static int seconds;
+	if (++seconds >= 60) {
+		seconds = 0;
+		if (memcmp(last_xpram, XPRAM, XPRAM_SIZE)) {
+			memcpy(last_xpram, XPRAM, XPRAM_SIZE);
+			SaveXPRAM();
+		}
+	}
+}
+
+/* 60.15 Hz, like the real VBL */
+static void tick_task(void *arg)
+{
+	TickType_t last = xTaskGetTickCount();
+	uint64 next = GetTicks_usec();
+	int ticks = 0;
+	for (;;) {
+		next += 16625;
+		int64 wait = (int64)(next - GetTicks_usec());
+		if (wait > 1000) vTaskDelay(pdMS_TO_TICKS(wait / 1000));
+		if (++ticks >= 60) {
+			ticks = 0;
+			one_second();
+		}
+		if (tick_inhibit) continue;
+		if (ROMVersion != ROM_VERSION_CLASSIC || HasMacStarted()) {
+			SetInterruptFlag(INTFLAG_60HZ);
+			TriggerInterrupt();
+		}
+		(void)last;
+	}
+}
+
+static void cpu_task(void *arg)
+{
+	ESP_LOGI(TAG, "68k running on core %d", xPortGetCoreID());
+	Start680x0();
+	QuitEmulator();
+}
+
+/* ---------------------------------------------------------------- start-up */
+
+static bool has_suffix(const char *name, const char *suffix)
+{
+	size_t n = strlen(name), s = strlen(suffix);
+	return n > s && strcasecmp(name + n - s, suffix) == 0;
+}
+
+/* First file in the card's root ending in one of the suffixes, or false. */
+static bool find_on_card(const char *const *suffixes, char *path, size_t size)
+{
+	DIR *dir = opendir(BOARD_CARD_DIR);
+	if (!dir) return false;
+	bool found = false;
+	struct dirent *e;
+	while (!found && (e = readdir(dir))) {
+		if (e->d_name[0] == '.') continue;
+		for (int i = 0; suffixes[i] && !found; i++) {
+			if (has_suffix(e->d_name, suffixes[i]) || strcasecmp(e->d_name, suffixes[i]) == 0) {
+				snprintf(path, size, "%s/%s", BOARD_CARD_DIR, e->d_name);
+				found = true;
+			}
+		}
+	}
+	closedir(dir);
+	return found;
+}
+
+/* Settings the prefs file leaves out: the first disk image on the card,
+ * and a ROM under any name ("ROM", "68K.ROM", "Q650.ROM"...). */
+static void find_card_files(void)
+{
+	char path[300];
+	static const char *const disks[] = {".hda", ".dsk", ".img", NULL};
+	if (!PrefsFindString("disk") && find_on_card(disks, path, sizeof(path))) {
+		PrefsAddString("disk", path);
+		ESP_LOGI(TAG, "startup disk: %s", path);
+	}
+	static const char *const roms[] = {"ROM", ".rom", NULL};
+	const char *rom = PrefsFindString("rom");
+	FILE *f = rom ? fopen(rom, "rb") : NULL;
+	if (f) fclose(f);
+	else if (find_on_card(roms, path, sizeof(path))) PrefsReplaceString("rom", path);
+}
+
+static bool load_rom(void)
+{
+	const char *path = PrefsFindString("rom");
+	FILE *f = path ? fopen(path, "rb") : NULL;
+	if (!f) {
+		ESP_LOGE(TAG, "no ROM file at %s", path ? path : "(none)");
+		return false;
+	}
+	fseek(f, 0, SEEK_END);
+	ROMSize = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	if (ROMSize != 512 * 1024 && ROMSize != 1024 * 1024) {
+		ESP_LOGE(TAG, "ROM is %lu bytes; a 68k ROM is 512 KB or 1 MB", (unsigned long)ROMSize);
+		fclose(f);
+		return false;
+	}
+	ROMBaseHost = (uint8 *)heap_caps_malloc(ROMSize, MALLOC_CAP_SPIRAM);
+	bool ok = ROMBaseHost && fread(ROMBaseHost, 1, ROMSize, f) == ROMSize;
+	fclose(f);
+	if (ok) ESP_LOGI(TAG, "ROM %s, checksum %02X%02X%02X%02X", path,
+	                 ROMBaseHost[0], ROMBaseHost[1], ROMBaseHost[2], ROMBaseHost[3]);
+	return ok;
+}
+
+extern "C" void app_main(void)
+{
+	ESP_LOGI(TAG, "Macintosh Mini ESP32");
+	control_init();
+
+	if (!board_lcd_init()) ESP_LOGE(TAG, "screen failed; carrying on without it");
+	if (!board_card_init()) {
+		ESP_LOGE(TAG, "%s", GetString(STR_NO_SD_CARD_ERR));
+		return;
+	}
+
+	int argc = 0;
+	char **argv = NULL;
+	PrefsInit(NULL, argc, argv);
+	find_card_files();
+
+	RAMSize = PrefsFindInt32("ramsize") & 0xfff00000;
+	size_t free_psram = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+	const size_t reserve = 4 * 1024 * 1024;	/* ROM, frame buffers, panel */
+	if (RAMSize + reserve > free_psram) RAMSize = (free_psram - reserve) & 0xfff00000;
+	if (RAMSize < 8 * 1024 * 1024) {
+		ESP_LOGE(TAG, "%s", GetString(STR_NO_PSRAM_ERR));
+		return;
+	}
+	RAMBaseHost = (uint8 *)heap_caps_calloc(1, RAMSize, MALLOC_CAP_SPIRAM);
+	if (!RAMBaseHost) {
+		ESP_LOGE(TAG, "%s", GetString(STR_NO_PSRAM_ERR));
+		return;
+	}
+	ESP_LOGI(TAG, "Mac RAM: %lu MB", (unsigned long)(RAMSize >> 20));
+
+	if (!load_rom()) return;
+
+	if (!InitAll(NULL)) {
+		ESP_LOGE(TAG, "Basilisk II init failed");
+		return;
+	}
+	memcpy(last_xpram, XPRAM, XPRAM_SIZE);
+
+	xTaskCreatePinnedToCore(tick_task, "tick", 4096, NULL, 10, NULL, 0);
+	xTaskCreatePinnedToCore(cpu_task, "68k", 32 * 1024, NULL, 5, NULL, 1);
+}
