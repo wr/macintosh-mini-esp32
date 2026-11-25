@@ -8,7 +8,7 @@
     python3 tools/mac.py type "System"       type text (US keyboard)
     python3 tools/mac.py cmd o               press Command-O
     python3 tools/mac.py log 30              print 30 seconds of the board's log
-    python3 tools/mac.py wifi "Network"      save a Wi-Fi network (asks for the password)
+    python3 tools/mac.py wifi                save a Wi-Fi network (asks for the name and password)
     python3 tools/mac.py tz EST5EDT,M3.2.0,M11.1.0   set the time zone
     python3 tools/mac.py net                 Wi-Fi and clock status
 
@@ -140,7 +140,7 @@ def main():
     sub.add_parser("type").add_argument("text")
     sub.add_parser("cmd").add_argument("letter")
     sub.add_parser("chime")
-    sub.add_parser("wifi").add_argument("ssid")
+    sub.add_parser("wifi").add_argument("ssid", nargs="?")
     sub.add_parser("tz").add_argument("tz")
     sub.add_parser("net")
     sub.add_parser("down")
@@ -152,6 +152,8 @@ def main():
         shot(port, a.png)
     elif a.cmd == "wifi":
         import getpass
+        if not a.ssid:
+            a.ssid = input("Wi-Fi network name: ").strip()
         password = getpass.getpass("Password for %s (blank if open): " % a.ssid)
         line = "wifi %s %s" % (a.ssid.encode().hex(), password.encode().hex())
         if not command(port, line.rstrip()):
