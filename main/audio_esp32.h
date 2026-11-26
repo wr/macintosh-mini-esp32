@@ -5,5 +5,13 @@
  */
 #pragma once
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 void audio_board_init(void);
 void audio_play_chime(const char *path);
+
+#ifdef __cplusplus
+}
+#endif

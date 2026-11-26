@@ -8,9 +8,9 @@
  *   each new level and goes through a gamma curve so the whole arc is useful.
  * - SW1 (right) shuts down: PRAM and disks are saved, the screen goes dark
  *   and the board sleeps until SW1 is pressed again.
- * - SW2 (left) restarts the Mac.
+ * - SW2 (left) restarts the Mac when let go; held for 10 s, it starts setup.
  *
- * Pins: with the screen at 12-bit colour, GPIO 20/21 (dial) and 6/36
+ * Pins: with the screen at 10-bit colour, GPIO 20/21 (dial) and 6/36
  * (buttons) are free. See docs/wiring.md.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -47,6 +47,7 @@ static const char *TAG = "controls";
 #define MIN_DUTY 0.02f	/* lowest visible level; 0 is fully dark */
 
 #define DEBOUNCE_MS 30
+#define HOLD_MS 10000	/* holding the left button this long starts Wi-Fi setup */
 #define START_GRACE_MS 3000	/* ignore the buttons this long after start-up or waking */
 
 static const int8_t transition[16] = {
@@ -78,6 +79,7 @@ static void controls_task(void *arg)
 	 * or restarted the board is often still held, or bouncing, then. */
 	int sw_stable[2] = {gpio_get_level(PIN_SW1), gpio_get_level(PIN_SW2)}, sw_since[2] = {0, 0};
 	bool sw_armed[2] = {sw_stable[0] == 1, sw_stable[1] == 1};
+	int64_t sw_down_ms[2] = {-1, -1};
 	apply_backlight(shown);
 
 	int last_raw[4] = {-1, -1, -1, -1};
@@ -122,20 +124,31 @@ static void controls_task(void *arg)
 			apply_backlight(shown);
 		}
 
-		/* buttons: active low, debounced, act on release-to-press edge */
+		/* Buttons: active low, debounced. The right one acts when pressed; the
+		 * left one restarts when let go, or starts Wi-Fi setup once held 10 s. */
 		for (int i = 0; i < 2; i++) {
 			int v = gpio_get_level(sw_pins[i]);
 			if (v != sw_stable[i]) {
 				if (++sw_since[i] >= DEBOUNCE_MS) {
 					sw_stable[i] = v;
 					sw_since[i] = 0;
-					if (v == 1) sw_armed[i] = true;
-					else if (sw_armed[i] && now >= START_GRACE_MS && on_action)
-						on_action(i == 0 ? CONTROLS_SHUT_DOWN : CONTROLS_RESTART);
+					bool live = sw_armed[i] && now >= START_GRACE_MS && on_action;
+					if (v == 0) {
+						sw_down_ms[i] = now;
+						if (i == 0 && live) on_action(CONTROLS_SHUT_DOWN);
+					} else {
+						if (i == 1 && live && sw_down_ms[1] >= 0) on_action(CONTROLS_RESTART);
+						sw_armed[i] = true;
+						sw_down_ms[i] = -1;
+					}
 				}
 			} else {
 				sw_since[i] = 0;
 			}
+		}
+		if (sw_stable[1] == 0 && sw_down_ms[1] >= 0 && sw_armed[1] && now - sw_down_ms[1] >= HOLD_MS && on_action) {
+			sw_down_ms[1] = -1;	/* once per hold; letting go afterwards does nothing */
+			on_action(CONTROLS_SETUP);
 		}
 	}
 }
@@ -173,10 +186,19 @@ void board_controls_sleep(void)
 	esp_deep_sleep_start();
 }
 
-/* For the USB "press" command: act as if a button was pressed */
+/* For the USB "press" command: act as if a button was pressed (3 = left held 10 s) */
 void board_controls_press(int button)
 {
-	if (on_action) on_action(button == 1 ? CONTROLS_SHUT_DOWN : CONTROLS_RESTART);
+	if (on_action) on_action(button == 1 ? CONTROLS_SHUT_DOWN : button == 3 ? CONTROLS_SETUP : CONTROLS_RESTART);
+}
+
+void board_controls_set_action(controls_action_fn fn) { on_action = fn; }
+
+int board_controls_level(void) { return dial_level; }
+
+void board_controls_set_level(int percent)
+{
+	dial_level = percent < 0 ? 0 : percent > 100 ? 100 : percent;	/* the controls task eases to it */
 }
 
 /* For the USB "pintest on|off" command */

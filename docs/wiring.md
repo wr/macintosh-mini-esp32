@@ -2,7 +2,7 @@
 
 ## The screen
 
-The Waveshare 2.8inch DPI LCD has a 40-pin socket laid out like a Raspberry Pi header. On a Pi it runs in 18-bit colour; here it gets 12 bits (4 per colour), so its two lowest bits of each colour are tied to ground. That leaves four of the board's pins free for the dial and buttons. It needs no sync wires: the P4 sends a data-enable signal instead.
+The Waveshare 2.8inch DPI LCD has a 40-pin socket laid out like a Raspberry Pi header. On a Pi it runs in 18-bit colour; here it gets 10 bits (3 red, 4 green, 3 blue), and its unused low colour bits are tied to ground. That leaves four of the board's pins free for the dial and buttons and two for the sync signals. The screen needs both syncs: without them it keeps its backlight off.
 
 Screen pins are numbered the Raspberry Pi way (pin 1 is 3.3 V, pin 2 is 5 V). Board pins are on the two 26-pin headers of the ESP32-P4-NANO, seen from the top with the USB-C port up; pin 1 of each header is at the top left.
 
@@ -15,9 +15,11 @@ Screen pins are numbered the Raspberry Pi way (pin 1 is 3.3 V, pin 2 is 5 V). Bo
 | Pixel clock | 27 | right 15 | 47 |
 | Data enable | 28 | right 16 | 48 |
 | Backlight | 12 | right 17 | 46 |
+| Vertical sync | 3 | right 11 | 2 |
+| Horizontal sync | 5 | left 21 | 26 |
 | Blue 0 | 7 | left 9 | GND |
 | Blue 1 | 29 | left 14 | GND |
-| Blue 2 | 31 | right 11 | 2 |
+| Blue 2 | 31 | right 18 | GND |
 | Blue 3 | 26 | right 9 | 3 |
 | Blue 4 | 24 | left 12 | 4 |
 | Blue 5 | 21 | left 11 | 5 |
@@ -29,7 +31,7 @@ Screen pins are numbered the Raspberry Pi way (pin 1 is 3.3 V, pin 2 is 5 V). Bo
 | Green 5 | 11 | left 19 | 25 |
 | Red 0 | 38 | right 4 | GND |
 | Red 1 | 40 | right 7 | GND |
-| Red 2 | 15 | left 21 | 26 |
+| Red 2 | 15 | right 25 | GND |
 | Red 3 | 16 | left 22 | 27 |
 | Red 4 | 18 | left 23 | 32 |
 | Red 5 | 22 | left 24 | 33 |
