@@ -22,6 +22,7 @@
 #include <stdio.h>
 
 #include "driver/gpio.h"
+#include "driver/rtc_io.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
 #include "esp_timer.h"
@@ -142,6 +143,9 @@ static void controls_task(void *arg)
 void board_controls_init(controls_action_fn fn)
 {
 	on_action = fn;
+	/* Waking from sleep leaves SW1's pin in low-power mode with no pull-up,
+	 * where it drifts and reads as a press a few seconds later. */
+	if (rtc_gpio_is_valid_gpio(PIN_SW1)) rtc_gpio_deinit(PIN_SW1);
 	const gpio_config_t in = {
 		.pin_bit_mask = (1ULL << PIN_DIAL_A) | (1ULL << PIN_DIAL_B) | (1ULL << PIN_SW1) | (1ULL << PIN_SW2),
 		.mode = GPIO_MODE_INPUT,
@@ -158,6 +162,11 @@ void board_controls_sleep(void)
 	board_backlight_fraction(0);
 	while (gpio_get_level(PIN_SW1) == 0) vTaskDelay(pdMS_TO_TICKS(10));	/* wait for release */
 	vTaskDelay(pdMS_TO_TICKS(50));
+	/* Keep SW1 pulled up while asleep so only a real press wakes the board */
+	rtc_gpio_init(PIN_SW1);
+	rtc_gpio_set_direction(PIN_SW1, RTC_GPIO_MODE_INPUT_ONLY);
+	rtc_gpio_pullup_en(PIN_SW1);
+	rtc_gpio_pulldown_dis(PIN_SW1);
 	esp_sleep_enable_ext1_wakeup_io(1ULL << PIN_SW1, ESP_EXT1_WAKEUP_ANY_LOW);
 	ESP_LOGI(TAG, "shut down; press the right button to start again");
 	vTaskDelay(pdMS_TO_TICKS(50));
