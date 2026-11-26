@@ -193,6 +193,16 @@ static void handle(char *line)
 		int n = net_status(s, sizeof(s));
 		out(s, n);
 	}
+	else if (strcmp(line, "tasks") == 0) {
+		/* CPU time per task since boot, one "@T" line each */
+		static char buf[2048];
+		vTaskGetRunTimeStats(buf);
+		for (char *l = strtok(buf, "\n"); l; l = strtok(NULL, "\n")) {
+			out("@T ", 3);
+			out(l, strlen(l));
+			out("\n", 1);
+		}
+	}
 	else if (strcmp(line, "chime") == 0) audio_play_chime(BOARD_CARD_DIR "/chime.wav");
 	else if (strcmp(line, "ping") == 0) out("@PONG\n", 6);
 	else return;

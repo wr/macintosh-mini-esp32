@@ -24,6 +24,7 @@
 #include <dirent.h>
 #include <strings.h>
 
+#include "esp_cpu.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -89,7 +90,17 @@ void SetInterruptFlag(uint32 flag) { __atomic_fetch_or(&InterruptFlags, flag, __
 void ClearInterruptFlag(uint32 flag) { __atomic_fetch_and(&InterruptFlags, ~flag, __ATOMIC_SEQ_CST); }
 
 /* Called by the interpreter every 65536 instructions. */
-void cpu_do_check_ticks(void) {}
+static volatile uint32 instr_blocks;	/* 65536-instruction blocks run */
+static volatile uint32 best_block_cycles = 0xffffffff;	/* fastest block since the last report */
+void cpu_do_check_ticks(void)
+{
+	static uint32 last;
+	uint32 now = esp_cpu_get_cycle_count();
+	uint32 d = now - last;
+	last = now;
+	if (d < best_block_cycles) best_block_cycles = d;
+	instr_blocks++;
+}
 
 static uint8 last_xpram[XPRAM_SIZE];
 
@@ -100,6 +111,15 @@ static void one_second(void)
 	TriggerInterrupt();
 
 	static int seconds;
+	static uint32 last_blocks;
+	if (seconds % 10 == 9) {
+		uint32 b = instr_blocks;
+		uint32 best = best_block_cycles;
+		best_block_cycles = 0xffffffff;
+		ESP_LOGI(TAG, "68k: %.1f MIPS average, %.1f MIPS flat out (%lu cycles per instruction)",
+		         (b - last_blocks) * 65536.0 / 10e6, 400.0 * 65536 / best, (unsigned long)(best / 65536));
+		last_blocks = b;
+	}
 	if (++seconds >= 60) {
 		seconds = 0;
 		if (memcmp(last_xpram, XPRAM, XPRAM_SIZE)) {
@@ -140,6 +160,8 @@ static void cpu_task(void *arg)
 }
 
 /* ---------------------------------------------------------------- start-up */
+
+
 
 static bool has_suffix(const char *name, const char *suffix)
 {
@@ -252,5 +274,8 @@ extern "C" void app_main(void)
 	memcpy(last_xpram, XPRAM, XPRAM_SIZE);
 
 	xTaskCreatePinnedToCore(tick_task, "tick", 4096, NULL, 10, NULL, 0);
-	xTaskCreatePinnedToCore(cpu_task, "68k", 32 * 1024, NULL, 5, NULL, 1);
+	/* Lowest priority: the 68k never blocks, so anything else that lands on
+	 * core 1 (lwIP, Wi-Fi, timers) has to be able to preempt it. */
+	if (xTaskCreatePinnedToCore(cpu_task, "68k", 32 * 1024, NULL, 5, NULL, 1) != pdPASS)
+		ESP_LOGE(TAG, "no on-chip memory for the 68k's stack; the Mac can't start");
 }

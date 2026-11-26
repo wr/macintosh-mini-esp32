@@ -36,3 +36,13 @@ CONFIG_LCD_RGB_ISR_IRAM_SAFE=y
 # Wi-Fi through the board's ESP32-C5 running ESP-Hosted, over SDIO slot 1
 # (GPIO 14-19, reset on 54; the component's ESP32-P4 defaults match the NANO)
 CONFIG_SLAVE_IDF_TARGET_ESP32C5=y
+# On-chip RAM goes to the 68k memory map; Wi-Fi, lwIP and ESP-Hosted buffers
+# and task stacks go to PSRAM
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y
+CONFIG_ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y
+
+# Per-task CPU time for the "tasks" command on the USB link
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID=y

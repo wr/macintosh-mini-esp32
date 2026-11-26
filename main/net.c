@@ -19,6 +19,8 @@
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
 #include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
@@ -115,6 +117,12 @@ static void start(void)
 	ESP_LOGI(TAG, "joining \"%s\"", (char *)cfg.sta.ssid);
 }
 
+static void net_task(void *arg)
+{
+	start();
+	vTaskDelete(NULL);
+}
+
 void net_init(void)
 {
 	esp_err_t err = nvs_flash_init();
@@ -125,7 +133,8 @@ void net_init(void)
 	load_tz();
 	esp_netif_init();
 	esp_event_loop_create_default();
-	start();
+	/* Waiting for the C5 to boot takes about three seconds; don't hold up the Mac. */
+	xTaskCreatePinnedToCore(net_task, "net", 4096, NULL, 5, NULL, 0);
 }
 
 bool net_set_network(const char *ssid, const char *pass)
@@ -158,6 +167,17 @@ int net_status(char *out, int size)
 	strftime(clock, sizeof(clock), "%Y-%m-%d %H:%M:%S %Z", &local);
 	wifi_ap_record_t ap;
 	if (connected && esp_wifi_sta_get_ap_info(&ap) == ESP_OK)
-		return snprintf(out, size, "@NET on \"%s\" %s signal %d dBm, clock %s\n", (char *)ap.ssid, ip_text, ap.rssi, clock);
-	return snprintf(out, size, "@NET %s, clock %s\n", started ? "not connected" : "no network saved", clock);
+		return snprintf(out, size, "@NET on \"%s\" %s signal %d dBm channel %d ap %02x%02x, clock %s\n", (char *)ap.ssid, ip_text, ap.rssi, ap.primary, ap.bssid[4], ap.bssid[5], clock);
+	esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+	esp_netif_ip_info_t ip = {0};
+	esp_netif_dhcp_status_t dhcp = ESP_NETIF_DHCP_INIT;
+	if (sta) {
+		esp_netif_get_ip_info(sta, &ip);
+		esp_netif_dhcpc_get_status(sta, &dhcp);
+	}
+	int rssi = 0, channel = 0;
+	if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) { rssi = ap.rssi; channel = ap.primary; }
+	return snprintf(out, size, "@NET %s (link %s, rssi %d, channel %d, ap %02x%02x, ip " IPSTR ", dhcp %d), clock %s\n",
+	                started ? "not connected" : "no network saved", rssi ? "up" : "down", rssi, channel, ap.bssid[4], ap.bssid[5],
+	                IP2STR(&ip.ip), (int)dhcp, clock);
 }
