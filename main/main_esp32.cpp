@@ -25,6 +25,8 @@
 #include "settings.h"
 #include "setup.h"
 #include "update.h"
+#include "usb_input.h"
+#include "adb.h"
 
 #include <dirent.h>
 #include <strings.h>
@@ -174,11 +176,20 @@ static void cpu_task(void *arg)
 	QuitEmulator();
 }
 
+/* ---------------------------------------------------------------- USB mouse and keyboard */
+
+bool mac_started_flag(void);
+
+extern "C" void mac_mouse_moved(int x, int y) { if (mac_started_flag()) ADBMouseMoved(x, y); }
+extern "C" void mac_mouse_button(bool down) { if (!mac_started_flag()) return; if (down) ADBMouseDown(0); else ADBMouseUp(0); }
+extern "C" void mac_key(int code, bool down) { if (!mac_started_flag()) return; if (down) ADBKeyDown(code); else ADBKeyUp(code); }
+
 /* ---------------------------------------------------------------- buttons */
 
 extern void SysFlushAll(void);
 
 static volatile bool mac_started;
+bool mac_started_flag(void) { return mac_started; }
 
 static void on_button(controls_action action)
 {
@@ -311,6 +322,7 @@ extern "C" void app_main(void)
 	memcpy(last_xpram, XPRAM, XPRAM_SIZE);
 
 	mac_started = true;
+	usb_input_init();
 	xTaskCreatePinnedToCore(tick_task, "tick", 4096, NULL, 10, NULL, 0);
 	/* Lowest priority: the 68k never blocks, so anything else that lands on
 	 * core 1 (lwIP, Wi-Fi, timers) has to be able to preempt it. */
