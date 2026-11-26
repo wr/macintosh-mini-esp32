@@ -46,3 +46,8 @@ CONFIG_ESP_HOSTED_DFLT_TASK_FROM_SPIRAM=y
 CONFIG_FREERTOS_USE_TRACE_FACILITY=y
 CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
 CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID=y
+
+# Take the address DHCP offers without first asking whether anyone has it.
+# Access points with Proxy ARP on (UniFi U6+ here) answer that question for
+# stale clients, so the board kept turning its address down and never got one.
+CONFIG_LWIP_DHCP_DOES_NOT_CHECK_OFFERED_IP=y
