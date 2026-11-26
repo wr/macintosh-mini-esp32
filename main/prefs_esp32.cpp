@@ -51,4 +51,5 @@ void AddPlatformPrefsDefaults(void)
 	PrefsReplaceInt32("tzoffset", 0);
 	PrefsReplaceBool("udptunnel", true);	/* AppleTalk over Wi-Fi, as on the Pi build */
 	PrefsReplaceInt32("udpport", 6066);
+	PrefsReplaceBool("udpappletalkonly", true);	/* and the internet through slirp (ether_esp32.cpp) */
 }

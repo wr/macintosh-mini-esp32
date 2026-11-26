@@ -76,3 +76,7 @@ CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768
 # Encrypt in software: the AES hardware needs on-chip DMA memory that runs out
 # while a download keeps a full TCP window in flight
 CONFIG_MBEDTLS_HARDWARE_AES=n
+
+# slirp (the Mac's internet) asks FIONREAD how big a waiting UDP packet is;
+# lwIP only answers that with SO_RCVBUF support
+CONFIG_LWIP_SO_RCVBUF=y
