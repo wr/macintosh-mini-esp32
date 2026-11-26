@@ -1,10 +1,12 @@
 /*
- * net.c - Wi-Fi through the ESP32-C5 radio, and the clock from the internet
+ * net.c - Wi-Fi through the ESP32-C5 radio, the setup hotspot, and the clock
  *
  * The C5 runs Espressif's ESP-Hosted firmware and talks to the P4 over SDIO
  * (GPIO 14-19, reset on 54). The network name and password are stored in
- * the board's flash (NVS), set over the USB link with tools/mac.py wifi.
- * Once connected, SNTP sets the clock; the Mac reads it every second.
+ * the board's flash (NVS), saved by the setup pages or over the USB link
+ * (tools/mac.py wifi). Once connected, SNTP sets the clock; the Mac reads it
+ * every second. During setup the radio also runs an open hotspot, so a phone
+ * can reach the setup pages while the Mini tries a network.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -15,24 +17,38 @@
 #include <time.h>
 
 #include "esp_event.h"
+#include "esp_hosted.h"
+#include "esp_hosted_ota.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
 #include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
-#include "esp_hosted.h"
-#include "esp_hosted_ota.h"
 
 static const char *TAG = "net";
 #define NVS_NS "net"
 
-static bool started;
+#define READY_BIT BIT0
+static EventGroupHandle_t events;
+static bool radio_ok;
+static bool hotspot_on;
 static volatile bool updating_radio;	/* don't rejoin while the C5 is being updated */
 static volatile bool connected;
+static volatile bool have_network;	/* a network is configured, so keep rejoining */
+static volatile int last_reason;	/* why the last join failed, or 0 */
 static char ip_text[20];
+static esp_timer_handle_t retry_timer;
+
+static void retry(void *arg)
+{
+	if (have_network && !connected) esp_wifi_connect();
+}
 
 static void load_tz(void)
 {
@@ -50,16 +66,21 @@ static void load_tz(void)
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
 	if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-		esp_wifi_connect();
+		if (have_network) esp_wifi_connect();
 	} else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+		wifi_event_sta_disconnected_t *e = (wifi_event_sta_disconnected_t *)data;
 		connected = false;
-		if (updating_radio) return;
-		ESP_LOGW(TAG, "Wi-Fi disconnected; retrying");
-		esp_wifi_connect();
+		last_reason = e->reason;
+		if (updating_radio || !have_network) return;
+		ESP_LOGW(TAG, "Wi-Fi disconnected (reason %d); retrying", e->reason);
+		/* While the hotspot is up, every retry knocks phones off it; pause between tries. */
+		if (hotspot_on) esp_timer_start_once(retry_timer, 3000 * 1000);
+		else esp_wifi_connect();
 	} else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
 		ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
 		snprintf(ip_text, sizeof(ip_text), IPSTR, IP2STR(&e->ip_info.ip));
 		connected = true;
+		last_reason = 0;
 		ESP_LOGI(TAG, "on Wi-Fi as %s", ip_text);
 	}
 }
@@ -86,44 +107,53 @@ static bool load_credentials(wifi_config_t *cfg)
 	return ok && cfg->sta.ssid[0];
 }
 
-static void start(void)
+static void join(const char *ssid, const char *pass)
 {
 	wifi_config_t cfg = {0};
-	if (!load_credentials(&cfg)) {
-		ESP_LOGI(TAG, "no Wi-Fi network saved");
-		return;
-	}
-	if (!started) {
-		esp_netif_create_default_wifi_sta();
-		wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
-		if (esp_wifi_init(&init) != ESP_OK) {
-			ESP_LOGE(TAG, "the C5 radio didn't answer");
-			return;
-		}
-		esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL);
-		esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL);
-		esp_wifi_set_mode(WIFI_MODE_STA);
-
-		esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
-		sntp.sync_cb = on_time;
-		esp_netif_sntp_init(&sntp);
-	}
-	cfg.sta.threshold.authmode = cfg.sta.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+	strlcpy((char *)cfg.sta.ssid, ssid, sizeof(cfg.sta.ssid));
+	strlcpy((char *)cfg.sta.password, pass, sizeof(cfg.sta.password));
+	cfg.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
 	cfg.sta.pmf_cfg.capable = true;
+	have_network = false;	/* the disconnect below mustn't rejoin the old network */
+	esp_wifi_disconnect();
+	connected = false;
+	last_reason = 0;
 	esp_wifi_set_config(WIFI_IF_STA, &cfg);
-	if (!started) {
-		esp_wifi_start();
-		started = true;
-	} else {
-		esp_wifi_disconnect();
-		esp_wifi_connect();
-	}
-	ESP_LOGI(TAG, "joining \"%s\"", (char *)cfg.sta.ssid);
+	have_network = true;
+	esp_wifi_connect();
+	ESP_LOGI(TAG, "joining \"%s\"", ssid);
 }
 
 static void net_task(void *arg)
 {
-	start();
+	esp_netif_create_default_wifi_sta();
+	esp_netif_create_default_wifi_ap();
+	wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+	if (esp_wifi_init(&init) != ESP_OK) {
+		ESP_LOGE(TAG, "the C5 radio didn't answer");
+		xEventGroupSetBits(events, READY_BIT);
+		vTaskDelete(NULL);
+	}
+	esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL);
+	esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL);
+	esp_wifi_set_mode(WIFI_MODE_STA);
+	esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+	sntp.sync_cb = on_time;
+	esp_netif_sntp_init(&sntp);
+
+	wifi_config_t cfg = {0};
+	have_network = load_credentials(&cfg);
+	if (have_network) {
+		cfg.sta.threshold.authmode = cfg.sta.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+		cfg.sta.pmf_cfg.capable = true;
+		esp_wifi_set_config(WIFI_IF_STA, &cfg);
+		ESP_LOGI(TAG, "joining \"%s\"", (char *)cfg.sta.ssid);
+	} else {
+		ESP_LOGI(TAG, "no Wi-Fi network saved");
+	}
+	esp_wifi_start();
+	radio_ok = true;
+	xEventGroupSetBits(events, READY_BIT);
 	vTaskDelete(NULL);
 }
 
@@ -137,18 +167,62 @@ void net_init(void)
 	load_tz();
 	esp_netif_init();
 	esp_event_loop_create_default();
+	events = xEventGroupCreate();
+	const esp_timer_create_args_t t = {.callback = retry, .name = "wifi retry"};
+	esp_timer_create(&t, &retry_timer);
 	/* Waiting for the C5 to boot takes about three seconds; don't hold up the Mac. */
 	xTaskCreatePinnedToCore(net_task, "net", 4096, NULL, 5, NULL, 0);
 }
 
-bool net_set_network(const char *ssid, const char *pass)
+bool net_wait_ready(int timeout_ms)
+{
+	xEventGroupWaitBits(events, READY_BIT, pdFALSE, pdTRUE, pdMS_TO_TICKS(timeout_ms));
+	return radio_ok;
+}
+
+bool net_has_saved_network(void)
+{
+	wifi_config_t cfg = {0};
+	return load_credentials(&cfg);
+}
+
+bool net_saved_network(char *ssid, size_t size)
+{
+	wifi_config_t cfg = {0};
+	if (!load_credentials(&cfg)) return false;
+	strlcpy(ssid, (char *)cfg.sta.ssid, size);
+	return true;
+}
+
+bool net_connected(void) { return connected; }
+const char *net_ip(void) { return connected ? ip_text : NULL; }
+int net_join_failure(void) { return last_reason; }
+
+void net_try_network(const char *ssid, const char *pass)
+{
+	if (radio_ok) join(ssid, pass);
+}
+
+void net_rejoin_saved(void)
+{
+	wifi_config_t cfg = {0};
+	if (radio_ok && load_credentials(&cfg)) join((char *)cfg.sta.ssid, (char *)cfg.sta.password);
+}
+
+bool net_save_network(const char *ssid, const char *pass)
 {
 	nvs_handle_t h;
 	if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return false;
 	bool ok = nvs_set_str(h, "ssid", ssid) == ESP_OK && nvs_set_str(h, "pass", pass) == ESP_OK &&
 	          nvs_commit(h) == ESP_OK;
 	nvs_close(h);
-	if (ok) start();
+	return ok;
+}
+
+bool net_set_network(const char *ssid, const char *pass)
+{
+	bool ok = net_save_network(ssid, pass);
+	if (ok) net_try_network(ssid, pass);
 	return ok;
 }
 
@@ -162,6 +236,82 @@ bool net_set_timezone(const char *tz)
 	return ok;
 }
 
+bool net_clock_set(void) { return time(NULL) > 1767225600; /* 2026 */ }
+
+/* ------------------------------------------------------------ setup hotspot */
+
+void net_hotspot_name(char *out, size_t size)
+{
+	uint8_t mac[6] = {0};
+	esp_read_mac(mac, ESP_MAC_BASE);
+	snprintf(out, size, "Macintosh Mini %02X%02X", mac[4], mac[5]);
+}
+
+bool net_hotspot_start(void)
+{
+	if (!radio_ok) return false;
+	wifi_config_t ap = {0};
+	char name[33];
+	net_hotspot_name(name, sizeof(name));
+	strlcpy((char *)ap.ap.ssid, name, sizeof(ap.ap.ssid));
+	ap.ap.ssid_len = strlen(name);
+	ap.ap.authmode = WIFI_AUTH_OPEN;
+	ap.ap.max_connection = 4;
+	ap.ap.channel = 6;
+	esp_wifi_set_mode(WIFI_MODE_APSTA);
+	esp_err_t err = esp_wifi_set_config(WIFI_IF_AP, &ap);
+	if (err != ESP_OK) {
+		ESP_LOGE(TAG, "hotspot failed: %s", esp_err_to_name(err));
+		return false;
+	}
+	hotspot_on = true;
+	ESP_LOGI(TAG, "hotspot \"%s\" up", name);
+	return true;
+}
+
+void net_hotspot_stop(void)
+{
+	if (!hotspot_on) return;
+	hotspot_on = false;
+	esp_wifi_set_mode(WIFI_MODE_STA);
+	ESP_LOGI(TAG, "hotspot down");
+}
+
+int net_scan(char names[][33], int max)
+{
+	if (!radio_ok) return 0;
+	/* A scan can't run while the station is trying to join */
+	bool was = have_network;
+	if (!connected && was) {
+		have_network = false;
+		esp_wifi_disconnect();
+	}
+	wifi_scan_config_t sc = {0};
+	int n = 0;
+	if (esp_wifi_scan_start(&sc, true) == ESP_OK) {
+		uint16_t count = 30;
+		wifi_ap_record_t *recs = calloc(count, sizeof(*recs));
+		if (recs && esp_wifi_scan_get_ap_records(&count, recs) == ESP_OK) {
+			/* strongest first, no duplicates, no hidden networks, not our own hotspot */
+			char own[33];
+			net_hotspot_name(own, sizeof(own));
+			for (int i = 0; i < count && n < max; i++) {
+				const char *s = (const char *)recs[i].ssid;
+				if (!s[0] || strcmp(s, own) == 0) continue;
+				bool dup = false;
+				for (int j = 0; j < n && !dup; j++) dup = strcmp(names[j], s) == 0;
+				if (!dup) strlcpy(names[n++], s, 33);
+			}
+		}
+		free(recs);
+	}
+	if (!connected && was) {
+		have_network = true;
+		esp_wifi_connect();
+	}
+	return n;
+}
+
 int net_status(char *out, int size)
 {
 	time_t now = time(NULL);
@@ -172,18 +322,9 @@ int net_status(char *out, int size)
 	wifi_ap_record_t ap;
 	if (connected && esp_wifi_sta_get_ap_info(&ap) == ESP_OK)
 		return snprintf(out, size, "@NET on \"%s\" %s signal %d dBm channel %d ap %02x%02x, clock %s\n", (char *)ap.ssid, ip_text, ap.rssi, ap.primary, ap.bssid[4], ap.bssid[5], clock);
-	esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-	esp_netif_ip_info_t ip = {0};
-	esp_netif_dhcp_status_t dhcp = ESP_NETIF_DHCP_INIT;
-	if (sta) {
-		esp_netif_get_ip_info(sta, &ip);
-		esp_netif_dhcpc_get_status(sta, &dhcp);
-	}
-	int rssi = 0, channel = 0;
-	if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) { rssi = ap.rssi; channel = ap.primary; }
-	return snprintf(out, size, "@NET %s (link %s, rssi %d, channel %d, ap %02x%02x, ip " IPSTR ", dhcp %d), clock %s\n",
-	                started ? "not connected" : "no network saved", rssi ? "up" : "down", rssi, channel, ap.bssid[4], ap.bssid[5],
-	                IP2STR(&ip.ip), (int)dhcp, clock);
+	return snprintf(out, size, "@NET %s (last failure reason %d%s), clock %s\n",
+	                have_network ? "not connected" : "no network saved", last_reason,
+	                hotspot_on ? ", hotspot up" : "", clock);
 }
 
 /* ------------------------------------------------------------ radio update */
@@ -198,7 +339,7 @@ int net_radio_version(char *out, int size)
 bool net_radio_update_begin(void)
 {
 	updating_radio = true;
-	if (started) esp_wifi_disconnect();
+	esp_wifi_disconnect();
 	esp_err_t err = esp_hosted_slave_ota_begin();
 	if (err != ESP_OK) ESP_LOGE(TAG, "radio update: begin failed: %s", esp_err_to_name(err));
 	return err == ESP_OK;
@@ -210,6 +351,7 @@ bool net_radio_update_write(uint8_t *data, uint32_t len)
 	if (err != ESP_OK) ESP_LOGE(TAG, "radio update: write of %lu bytes failed: %s", (unsigned long)len, esp_err_to_name(err));
 	return err == ESP_OK;
 }
+
 bool net_radio_update_finish(void)
 {
 	if (esp_hosted_slave_ota_end() != ESP_OK) return false;

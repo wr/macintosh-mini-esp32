@@ -22,7 +22,7 @@ static const char *TAG = "lcd";
 
 /* Timing from Waveshare's 28DPI-DTBO overlays: 26.88 MHz, 640 x 700, ~60 Hz */
 #define LCD_PCLK_HZ 26880000
-#define LCD_BOUNCE_LINES 10
+#define LCD_BOUNCE_LINES 20
 
 #define PIN_PCLK 47
 #define PIN_DE 48

@@ -15,7 +15,7 @@
  *   type TEXT         type text on a US keyboard
  *   cmd X             press Command-X
  *   chime             play chime.wav from the card
- *   press 1|2         act as if SW1 (shut down) or SW2 (restart) was pressed
+ *   press 1|2|3       act as if SW1 (shut down) or SW2 (restart) was pressed, or SW2 held 10 s (setup)
  *   pintest on|off    log "@PIN ..." when the dial or button pins change, instead of acting
  *   panel             "@PANEL n pixels differ": panel image vs the Mac's screen
  *   wifi SSID PASS    save a Wi-Fi network (both hex-encoded) and join it
@@ -31,6 +31,7 @@
 #include "sysdeps.h"
 #include "adb.h"
 #include "control.h"
+#include "esp_heap_caps.h"
 #include "video_esp32.h"
 #include "audio_esp32.h"
 #include "board.h"
@@ -88,7 +89,28 @@ static void screenshot(void)
 	char head[64];
 	xSemaphoreTake(out_lock, portMAX_DELAY);
 	if (!video_snapshot_info(&w, &h, &bits, &row_bytes, &pixels, &palette)) {
-		out("@ERR no screen\n", 15);
+		/* Before the Mac starts (the setup screen): send what the panel shows */
+		uint16 *panel = board_lcd_framebuffer();
+		uint8 *img = panel ? (uint8 *)heap_caps_malloc(BOARD_SCREEN_W * BOARD_SCREEN_H * 2, MALLOC_CAP_SPIRAM) : NULL;
+		if (!img) {
+			out("@ERR no screen\n", 15);
+		} else {
+			for (int y = 0; y < BOARD_SCREEN_H; y++) {
+				const uint16 *p = panel + (BOARD_PANEL_W - 1 - y);
+				for (int x = 0; x < BOARD_SCREEN_W; x++, p += BOARD_PANEL_W) {
+					uint16 v = ((*p >> 11) & 31) << 10 | ((*p >> 6) & 31) << 5 | (*p & 31);	/* RGB565 -> Mac 555 */
+					img[(y * BOARD_SCREEN_W + x) * 2] = v >> 8;
+					img[(y * BOARD_SCREEN_W + x) * 2 + 1] = v & 0xff;
+				}
+			}
+			static const uint16 no_palette[256] = {0};
+			int n = snprintf(head, sizeof(head), "@SHOT %d %d 16 %d\n", BOARD_SCREEN_W, BOARD_SCREEN_H, BOARD_SCREEN_W * 2);
+			out(head, n);
+			send_b64((const uint8 *)no_palette, 256 * 2);
+			send_b64(img, BOARD_SCREEN_W * BOARD_SCREEN_H * 2);
+			out("@END\n", 5);
+			free(img);
+		}
 	} else {
 		int n = snprintf(head, sizeof(head), "@SHOT %d %d %d %lu\n", w, h, bits, (unsigned long)row_bytes);
 		out(head, n);

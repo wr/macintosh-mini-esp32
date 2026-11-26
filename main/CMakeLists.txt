@@ -23,7 +23,13 @@ set(OURS
     net.c
     board_controls.c
     board_card.c
-    board_lcd.c)
+    board_lcd.c
+    setup.c
+    setup_web.c
+    setup_screen.c
+    settings.c
+    downloads.c
+    update.c)
 
 set(CORE
     ${B2}/main.cpp ${B2}/prefs.cpp ${B2}/prefs_items.cpp ${B2}/rom_patches.cpp
@@ -42,7 +48,9 @@ idf_component_register(
     INCLUDE_DIRS . ${B2}/include ${B2}/uae_cpu ${GEN}
     REQUIRES esp_lcd esp_driver_ledc esp_driver_gpio esp_driver_sdmmc esp_driver_uart esp_driver_i2s esp_driver_i2c
              sdmmc fatfs vfs esp_timer esp_mm
-             esp_wifi esp_netif esp_event nvs_flash)
+             esp_wifi esp_netif esp_event nvs_flash
+             esp_http_server esp_http_client esp-tls mbedtls esp_rom
+             esp_https_ota app_update json)
 
 # Upstream code: quiet, fast, and no type-punning assumptions
 set_source_files_properties(${CORE} PROPERTIES COMPILE_OPTIONS "-w;-O2;-fno-strict-aliasing")
