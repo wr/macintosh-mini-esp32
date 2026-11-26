@@ -317,7 +317,7 @@ static void handle(char *line)
 		int n = snprintf(r, sizeof(r), "@PANEL %d pixels differ\n", video_panel_mismatches());
 		out(r, n);
 	}
-	else if (sscanf(line, "press %d", &a) == 1 && (a == 1 || a == 2)) {
+	else if (sscanf(line, "press %d", &a) == 1 && a >= 1 && a <= 3) {
 		out("@OK\n", 4);
 		board_controls_press(a);
 		return;
