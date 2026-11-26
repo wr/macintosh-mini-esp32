@@ -15,7 +15,9 @@
  *   type TEXT         type text on a US keyboard
  *   cmd X             press Command-X
  *   chime             play chime.wav from the card
- *   press 1|2         act as if SW1 (shut down) or SW2 (restart) was pressed
+ *   bars              60 s of colour stripes on the screen, one per colour wire
+ *   wirecheck         which screen wires land on ground or a supply (restarts)
+ *   press 1|2|3       act as if SW1 (shut down) or SW2 (restart) was pressed, or SW2 held 10 s (setup)
  *   pintest on|off    log "@PIN ..." when the dial or button pins change, instead of acting
  *   panel             "@PANEL n pixels differ": panel image vs the Mac's screen
  *   wifi SSID PASS    save a Wi-Fi network (both hex-encoded) and join it
@@ -31,12 +33,17 @@
 #include "sysdeps.h"
 #include "adb.h"
 #include "control.h"
+#include "esp_heap_caps.h"
 #include "video_esp32.h"
 #include "audio_esp32.h"
 #include "board.h"
 #include "net.h"
 #include "board_controls.h"
+#include "downloads.h"
+#include <unistd.h>
+#include "esp_timer.h"
 
+#include "driver/gpio.h"
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
 #include "esp_log.h"
@@ -88,7 +95,28 @@ static void screenshot(void)
 	char head[64];
 	xSemaphoreTake(out_lock, portMAX_DELAY);
 	if (!video_snapshot_info(&w, &h, &bits, &row_bytes, &pixels, &palette)) {
-		out("@ERR no screen\n", 15);
+		/* Before the Mac starts (the setup screen): send what the panel shows */
+		uint16 *panel = board_lcd_framebuffer();
+		uint8 *img = panel ? (uint8 *)heap_caps_malloc(BOARD_SCREEN_W * BOARD_SCREEN_H * 2, MALLOC_CAP_SPIRAM) : NULL;
+		if (!img) {
+			out("@ERR no screen\n", 15);
+		} else {
+			for (int y = 0; y < BOARD_SCREEN_H; y++) {
+				const uint16 *p = panel + (BOARD_PANEL_W - 1 - y);
+				for (int x = 0; x < BOARD_SCREEN_W; x++, p += BOARD_PANEL_W) {
+					uint16 v = ((*p >> 11) & 31) << 10 | ((*p >> 6) & 31) << 5 | (*p & 31);	/* RGB565 -> Mac 555 */
+					img[(y * BOARD_SCREEN_W + x) * 2] = v >> 8;
+					img[(y * BOARD_SCREEN_W + x) * 2 + 1] = v & 0xff;
+				}
+			}
+			static const uint16 no_palette[256] = {0};
+			int n = snprintf(head, sizeof(head), "@SHOT %d %d 16 %d\n", BOARD_SCREEN_W, BOARD_SCREEN_H, BOARD_SCREEN_W * 2);
+			out(head, n);
+			send_b64((const uint8 *)no_palette, 256 * 2);
+			send_b64(img, BOARD_SCREEN_W * BOARD_SCREEN_H * 2);
+			out("@END\n", 5);
+			free(img);
+		}
 	} else {
 		int n = snprintf(head, sizeof(head), "@SHOT %d %d %d %lu\n", w, h, bits, (unsigned long)row_bytes);
 		out(head, n);
@@ -295,7 +323,7 @@ static void handle(char *line)
 		int n = snprintf(r, sizeof(r), "@PANEL %d pixels differ\n", video_panel_mismatches());
 		out(r, n);
 	}
-	else if (sscanf(line, "press %d", &a) == 1 && (a == 1 || a == 2)) {
+	else if (sscanf(line, "press %d", &a) == 1 && a >= 1 && a <= 3) {
 		out("@OK\n", 4);
 		board_controls_press(a);
 		return;
@@ -303,6 +331,50 @@ static void handle(char *line)
 	else if (strcmp(line, "pintest on") == 0) board_controls_pin_test(true);
 	else if (strcmp(line, "pintest off") == 0) board_controls_pin_test(false);
 	else if (strcmp(line, "chime") == 0) audio_play_chime(BOARD_CARD_DIR "/chime.wav");
+	else if (strcmp(line, "bars") == 0) {
+		/* Twelve stripes, top to bottom on the Mac's screen: black, white, then each
+		 * wired colour line on its own (R5 R4 R3, G5 G4 G3 G2, B5 B4 B3). 60 s. */
+		extern volatile bool video_hold;
+		static const uint16 bars[12] = {0x0000, 0xffff, 1 << 15, 1 << 14, 1 << 13, 1 << 10, 1 << 9, 1 << 8, 1 << 7, 1 << 4, 1 << 3, 1 << 2};
+		uint16 *panel = board_lcd_framebuffer();
+		if (panel) {
+			video_hold = true;
+			vTaskDelay(pdMS_TO_TICKS(100));
+			for (int y = 0; y < BOARD_SCREEN_H; y++) {
+				uint16 c = bars[y * 12 / BOARD_SCREEN_H];
+				uint16 *p = panel + (BOARD_PANEL_W - 1 - y);
+				for (int x = 0; x < BOARD_SCREEN_W; x++, p += BOARD_PANEL_W) *p = c;
+			}
+			board_lcd_flush(0, BOARD_PANEL_H);
+			out("@OK\n", 4);
+			vTaskDelay(pdMS_TO_TICKS(60000));
+			video_hold = false;
+		}
+		return;
+	}
+	else if (strcmp(line, "wirecheck") == 0) {
+		/* Which screen wires land on ground or a supply at the screen end. Takes the
+		 * pins from the screen, so the board restarts afterwards. */
+		static const int pins[] = {47, 48, 46, 2, 3, 4, 5, 22, 23, 24, 25, 26, 27, 32, 33};
+		static const char *names[] = {"PCLK", "DE", "BL", "VSYNC", "B3", "B4", "B5", "G2", "G3", "G4", "G5", "HSYNC", "R3", "R4", "R5"};
+		char r[96];
+		for (int i = 0; i < 15; i++) {
+			gpio_reset_pin((gpio_num_t)pins[i]);
+			gpio_set_direction((gpio_num_t)pins[i], GPIO_MODE_INPUT);
+			gpio_set_pull_mode((gpio_num_t)pins[i], GPIO_PULLUP_ONLY);
+			vTaskDelay(pdMS_TO_TICKS(20));
+			int up = gpio_get_level((gpio_num_t)pins[i]);
+			gpio_set_pull_mode((gpio_num_t)pins[i], GPIO_PULLDOWN_ONLY);
+			vTaskDelay(pdMS_TO_TICKS(20));
+			int down = gpio_get_level((gpio_num_t)pins[i]);
+			int n = snprintf(r, sizeof(r), "@WIRE %s GPIO %d %s\n", names[i], pins[i],
+			                 !up && !down ? "GROUND" : up && down ? "HIGH (on a supply)" : "open (as it should be)");
+			out(r, n);
+		}
+		out("@OK\n", 4);
+		vTaskDelay(pdMS_TO_TICKS(500));
+		esp_restart();
+	}
 	else if (strcmp(line, "ping") == 0) out("@PONG\n", 6);
 	else return;
 	if (strcmp(line, "shot") != 0) out("@OK\n", 4);

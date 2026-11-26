@@ -146,6 +146,7 @@ void audio_play_chime(const char *path)
 	if (!f) return;
 	uint8 hdr[12];
 	int channels = 0, bits = 0;
+	uint32 rate = 0;
 	if (fread(hdr, 1, 12, f) != 12 || memcmp(hdr, "RIFF", 4) || memcmp(hdr + 8, "WAVE", 4)) goto done;
 	for (;;) {
 		uint8 ch[8];
@@ -155,6 +156,7 @@ void audio_play_chime(const char *path)
 			uint8 fmt[16];
 			if (size < 16 || fread(fmt, 1, 16, f) != 16) goto done;
 			channels = le16(fmt + 2);
+			rate = le32(fmt + 4);
 			bits = le16(fmt + 14);
 			fseek(f, size - 16 + (size & 1), SEEK_CUR);
 		} else if (!memcmp(ch, "data", 4)) {
@@ -162,7 +164,9 @@ void audio_play_chime(const char *path)
 				ESP_LOGW(TAG, "%s: only 16-bit mono or stereo WAV plays", path);
 				goto done;
 			}
-			static int16 in[512], out[1024];
+			static int16 in[512], out[2048];
+			int repeat = rate && rate < 16000 ? 2 : 1;	/* 11127 Hz */
+			int step_in = rate > 33000 ? 2 : 1;	/* 44100 Hz */
 			uint32 left = size;
 			while (left) {
 				size_t want = left < sizeof(in) ? left : sizeof(in);
@@ -170,12 +174,14 @@ void audio_play_chime(const char *path)
 				if (!got) break;
 				left -= got;
 				int frames = (int)(got / (2 * channels));
-				if (channels == 1) {
-					for (int i = frames - 1; i >= 0; i--) out[2 * i] = out[2 * i + 1] = in[i];
-				} else {
-					memcpy(out, in, got);
+				/* The chimes come at 11 kHz, 22 kHz or 44 kHz; the speaker runs
+				 * at 22 kHz, so repeat or skip samples to match. */
+				int o = 0;
+				for (int i = 0; i < frames; i += step_in) {
+					int16 l = in[i * channels], r = in[i * channels + channels - 1];
+					for (int k = 0; k < repeat && o < 1024; k++, o++) out[2 * o] = l, out[2 * o + 1] = r;
 				}
-				board_audio_write(out, frames);
+				board_audio_write(out, o);
 			}
 			goto done;
 		} else {

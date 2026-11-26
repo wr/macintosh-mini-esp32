@@ -201,7 +201,7 @@ def main():
     sub.add_parser("cmd").add_argument("letter")
     sub.add_parser("chime")
     sub.add_parser("pintest").add_argument("seconds", type=float, help="watch the dial and button pins this long")
-    sub.add_parser("press").add_argument("code", type=int, help="1 = right button (shut down), 2 = left (restart)")
+    sub.add_parser("press").add_argument("code", type=int, help="1 = right button (shut down), 2 = left (restart), 3 = left held 10 s (setup)")
     sub.add_parser("wifi").add_argument("ssid", nargs="?")
     sub.add_parser("tz").add_argument("tz")
     sub.add_parser("net")

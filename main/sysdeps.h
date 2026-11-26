@@ -32,7 +32,7 @@
 #define SAVE_MEMORY_BANKS 1
 
 #define SUPPORTS_EXTFS 0
-#define SUPPORTS_UDP_TUNNEL 0
+#define SUPPORTS_UDP_TUNNEL 1	/* AppleTalk over Wi-Fi, ether_esp32.cpp */
 
 /* Sizes the core's #if tests read. long double is 128-bit software maths on
  * RISC-V, so the FPU emulation uses double (64-bit) registers. */

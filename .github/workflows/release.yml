@@ -1,0 +1,93 @@
+# Build a release from a version tag (v0.2.0, matching version.txt) and
+# publish it twice: as GitHub release assets, which Minis update themselves
+# from, and on GitHub Pages with the install page, which flashes it over USB.
+#
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.6
+    steps:
+      - name: Host compiler (for the 68k code generator)
+        run: apt-get update -qq && apt-get install -y -qq build-essential >/dev/null
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Check the tag matches version.txt
+        shell: bash
+        run: |
+          want="v$(head -n1 version.txt)"
+          if [ "$GITHUB_REF_NAME" != "$want" ]; then
+            echo "Tag $GITHUB_REF_NAME doesn't match version.txt ($want)"; exit 1
+          fi
+
+      - name: Build
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py build
+          mkdir -p out
+          cp build/macintosh-mini-esp32.bin build/bootloader/bootloader.bin \
+             build/partition_table/partition-table.bin build/ota_data_initial.bin out/
+
+      - name: Install page
+        shell: bash
+        run: |
+          mkdir -p site
+          cp web/index.html site/
+          # Separate pieces, not one merged image: a merged image would also
+          # blank the space between them, where the Wi-Fi and settings live.
+          cp out/*.bin site/
+          sed "s/@VERSION@/$(head -n1 version.txt)/" web/manifest.json > site/manifest.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: out/
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: firmware
+          path: out
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+            --notes "Minis on Wi-Fi install this by themselves at their next start. To install it by hand, use the install page." \
+            out/macintosh-mini-esp32.bin
+
+  pages:
+    needs: release
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

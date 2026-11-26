@@ -36,6 +36,7 @@ static uint8 *frame;			/* the Mac's frame buffer */
 static uint8 *shadow;			/* what was last drawn, same layout */
 static uint16 lut[256];			/* palette as RGB565 */
 static volatile bool full_redraw = true;
+volatile bool video_hold;	/* leave the panel alone (USB "bars" test) */
 static volatile uint32 dirty_rows[(BOARD_SCREEN_H + 31) / 32];	/* one bit per Mac row */
 static video_depth depth = VDEPTH_8BIT;
 static uint32 bytes_per_row = SCREEN_W;
@@ -51,9 +52,25 @@ public:
 
 static esp32_monitor_desc *monitor;
 
+/* Only the top 3 bits of red and blue and the top 4 of green reach the panel
+ * (see board_lcd.c). Round every channel to the same 8 steps, green included,
+ * so greys and white stay neutral instead of turning faintly green. */
 static inline uint16 rgb565(uint8 r, uint8 g, uint8 b)
 {
-	return (uint16)(((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3));
+	uint16 r3 = (r * 7 + 127) / 255, g3 = (g * 7 + 127) / 255, b3 = (b * 7 + 127) / 255;
+	return (uint16)((r3 << 13) | (g3 << 8) | (b3 << 2));
+}
+
+static uint16 r5_565[32], g5_565[32], b5_565[32];	/* Mac 16-bit channels -> panel */
+
+static void init_channel_tables(void)
+{
+	for (int v = 0; v < 32; v++) {
+		uint8 e = (uint8)((v << 3) | (v >> 2));
+		r5_565[v] = rgb565(e, 0, 0);
+		g5_565[v] = rgb565(0, e, 0);
+		b5_565[v] = rgb565(0, 0, e);
+	}
 }
 
 void esp32_monitor_desc::set_palette(uint8 *pal, int num)
@@ -153,7 +170,7 @@ static void convert_row(const uint8 *src, uint16 *dst)
 	case VDEPTH_16BIT:
 		for (int x = 0; x < SCREEN_W; x++) {
 			uint16 p = (uint16)((src[2 * x] << 8) | src[2 * x + 1]);	/* big-endian 0RRRRRGGGGGBBBBB */
-			dst[x] = (uint16)(((p & 0x7c00) << 1) | ((p & 0x03e0) << 1) | ((p & 0x0200) >> 4) | (p & 0x001f));
+			dst[x] = r5_565[(p >> 10) & 31] | g5_565[(p >> 5) & 31] | b5_565[p & 31];
 		}
 		break;
 	default:
@@ -175,6 +192,7 @@ static void video_task(void *arg)
 	for (;;) {
 		vTaskDelay(pdMS_TO_TICKS(REFRESH_MS));
 		if (!panel) { panel = board_lcd_framebuffer(); continue; }
+		if (video_hold) { full_redraw = true; continue; }
 		static int frames;
 		bool all = full_redraw;
 		full_redraw = false;
@@ -225,6 +243,7 @@ bool VideoInit(bool classic)
 	monitor->set_mac_frame_base(MacFrameBaseMac);
 	VideoMonitors.push_back(monitor);
 
+	init_channel_tables();
 	for (int i = 0; i < 256; i++) lut[i] = rgb565(255 - i, 255 - i, 255 - i);
 	xTaskCreatePinnedToCore(video_task, "video", 4096, NULL, 4, NULL, 0);
 	return true;
