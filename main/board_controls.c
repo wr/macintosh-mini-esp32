@@ -10,7 +10,7 @@
  *   and the board sleeps until SW1 is pressed again.
  * - SW2 (left) restarts the Mac when let go; held for 10 s, it starts setup.
  *
- * Pins: with the screen at 12-bit colour, GPIO 20/21 (dial) and 6/36
+ * Pins: with the screen at 10-bit colour, GPIO 20/21 (dial) and 6/36
  * (buttons) are free. See docs/wiring.md.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later

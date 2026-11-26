@@ -2,8 +2,8 @@
  * board_lcd.c - the Pi's Waveshare 2.8inch DPI LCD on the P4's parallel RGB port
  *
  * The panel needs no init commands (Waveshare's Pi overlays only set pins and
- * timing). Wiring: 12-bit colour in DE mode, no sync wires; the panel's two
- * lowest bits of each colour are tied to ground. See docs/wiring.md.
+ * timing). Wiring: 10-bit colour with data enable and both syncs; the
+ * panel's unused low colour bits are tied to ground. See docs/wiring.md.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -31,13 +31,17 @@ static const char *TAG = "lcd";
  * pin is only JTAG TMS: it doesn't pick the boot mode and isn't part of the
  * SDIO link, so the screen and Wi-Fi can share it. */
 
-/* 12-bit colour: the top 4 bits of each RGB565 channel. The low data lines
- * (D0, D5, D6, D11) are left off so GPIO 6, 20, 21 and 36 are free for the
- * dial and buttons; the panel's low colour inputs are tied to ground. */
+/* 10-bit colour: the top bits of each RGB565 channel (3 red, 4 green, 3 blue).
+ * The low data lines are left off so GPIO 6, 20, 21 and 36 are free for the
+ * dial and buttons and GPIO 2 and 26 can carry the syncs; the panel's low
+ * colour inputs are tied to ground. The panel needs HSYNC and VSYNC: without
+ * them it keeps its backlight off (tried on a Pi Mini by cutting them). */
+#define PIN_VSYNC 2
+#define PIN_HSYNC 26
 static const int data_pins[16] = {
-	-1, 2, 3, 4, 5,          /* B2..B5 <- D1..D4 */
+	-1, -1, 3, 4, 5,         /* B3..B5 <- D2..D4 */
 	-1, -1, 22, 23, 24, 25,  /* G2..G5 <- D7..D10 */
-	-1, 26, 27, 32, 33,      /* R2..R5 <- D12..D15 */
+	-1, -1, 27, 32, 33,      /* R3..R5 <- D13..D15 */
 };
 
 static esp_lcd_panel_handle_t panel;
@@ -98,8 +102,8 @@ bool board_lcd_init(void)
 		.num_fbs = 1,
 		.bounce_buffer_size_px = LCD_BOUNCE_LINES * BOARD_PANEL_W,
 		.dma_burst_size = 64,
-		.hsync_gpio_num = -1,
-		.vsync_gpio_num = -1,
+		.hsync_gpio_num = PIN_HSYNC,	/* both active low, as in the overlay */
+		.vsync_gpio_num = PIN_VSYNC,
 		.de_gpio_num = PIN_DE,
 		.pclk_gpio_num = PIN_PCLK,
 		.disp_gpio_num = -1,

@@ -38,6 +38,7 @@
 #include "net.h"
 #include "board_controls.h"
 
+#include "driver/gpio.h"
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
 #include "esp_log.h"
@@ -325,6 +326,29 @@ static void handle(char *line)
 	else if (strcmp(line, "pintest on") == 0) board_controls_pin_test(true);
 	else if (strcmp(line, "pintest off") == 0) board_controls_pin_test(false);
 	else if (strcmp(line, "chime") == 0) audio_play_chime(BOARD_CARD_DIR "/chime.wav");
+	else if (strcmp(line, "wirecheck") == 0) {
+		/* Which screen wires land on ground or a supply at the screen end. Takes the
+		 * pins from the screen, so the board restarts afterwards. */
+		static const int pins[] = {47, 48, 46, 2, 3, 4, 5, 22, 23, 24, 25, 26, 27, 32, 33};
+		static const char *names[] = {"PCLK", "DE", "BL", "VSYNC", "B3", "B4", "B5", "G2", "G3", "G4", "G5", "HSYNC", "R3", "R4", "R5"};
+		char r[96];
+		for (int i = 0; i < 15; i++) {
+			gpio_reset_pin((gpio_num_t)pins[i]);
+			gpio_set_direction((gpio_num_t)pins[i], GPIO_MODE_INPUT);
+			gpio_set_pull_mode((gpio_num_t)pins[i], GPIO_PULLUP_ONLY);
+			vTaskDelay(pdMS_TO_TICKS(20));
+			int up = gpio_get_level((gpio_num_t)pins[i]);
+			gpio_set_pull_mode((gpio_num_t)pins[i], GPIO_PULLDOWN_ONLY);
+			vTaskDelay(pdMS_TO_TICKS(20));
+			int down = gpio_get_level((gpio_num_t)pins[i]);
+			int n = snprintf(r, sizeof(r), "@WIRE %s GPIO %d %s\n", names[i], pins[i],
+			                 !up && !down ? "GROUND" : up && down ? "HIGH (on a supply)" : "open (as it should be)");
+			out(r, n);
+		}
+		out("@OK\n", 4);
+		vTaskDelay(pdMS_TO_TICKS(500));
+		esp_restart();
+	}
 	else if (strcmp(line, "ping") == 0) out("@PONG\n", 6);
 	else return;
 	if (strcmp(line, "shot") != 0) out("@OK\n", 4);
