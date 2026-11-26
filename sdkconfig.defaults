@@ -22,8 +22,9 @@ CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n
 CONFIG_FREERTOS_HZ=1000
 
-# Long file names on the card
+# Long file names on the card; fast seek for disk images (sys_esp32.cpp)
 CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_USE_FASTSEEK=y
 
 # The USB link (UART0 through the board's USB-serial bridge) runs fast so
 # screenshots arrive in about five seconds
@@ -51,3 +52,7 @@ CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID=y
 # Access points with Proxy ARP on (UniFi U6+ here) answer that question for
 # stale clients, so the board kept turning its address down and never got one.
 CONFIG_LWIP_DHCP_DOES_NOT_CHECK_OFFERED_IP=y
+
+# 256 KB of cache for PSRAM (default 128): start-up to the desktop 107 s -> 76 s.
+# 512 KB measured no faster and leaves too little on-chip RAM.
+CONFIG_CACHE_L2_CACHE_256KB=y

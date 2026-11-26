@@ -4,6 +4,10 @@
  * Every Mac volume is a plain image file on the FAT32 card. No floppy,
  * CD-ROM or serial hardware.
  *
+ * Images are read through FatFs directly, with its fast-seek map: through
+ * stdio every read walked the file's cluster chain from the start, about
+ * 10 ms per read deep in a 1 GB disk, which made start-up three minutes.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "sysdeps.h"
@@ -12,16 +16,29 @@
 #include "prefs.h"
 #include "sys.h"
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "ff.h"
 
 static const char *TAG = "sys";
 
+/* Disk statistics for the speed log */
+volatile uint32 disk_reads, disk_read_kb, disk_read_us;
+
 struct file_handle {
-	FILE *f;
+	FIL fil;
+	DWORD *clmt;	/* fast-seek cluster map */
 	loff_t size;
 	bool read_only;
 	bool is_cdrom;
 };
+
+/* "/sd/name" -> FatFs "0:/name" (the card is the only FAT volume) */
+static void fatfs_path(const char *name, char *out, size_t size)
+{
+	const char *rest = strncmp(name, "/sd/", 4) == 0 ? name + 3 : name;
+	snprintf(out, size, "0:%s", rest);
+}
 
 void SysInit(void) {}
 void SysExit(void) {}
@@ -33,23 +50,40 @@ void SysAddSerialPrefs(void) {}
 void *Sys_open(const char *name, bool read_only, bool is_cdrom)
 {
 	if (!name || !*name) return NULL;
-	FILE *f = read_only ? NULL : fopen(name, "r+b");
-	if (!f) {
-		f = fopen(name, "rb");
+	char path[300];
+	fatfs_path(name, path, sizeof(path));
+	file_handle *fh = new file_handle();
+	FRESULT r = read_only ? FR_DENIED : f_open(&fh->fil, path, FA_READ | FA_WRITE);
+	if (r != FR_OK) {
+		r = f_open(&fh->fil, path, FA_READ);
 		read_only = true;
 	}
-	if (!f) {
-		ESP_LOGW(TAG, "can't open %s", name);
+	if (r != FR_OK) {
+		ESP_LOGW(TAG, "can't open %s (FatFs error %d)", name, (int)r);
+		delete fh;
 		return NULL;
 	}
-	setvbuf(f, NULL, _IONBF, 0);	/* the core reads whole blocks; skip stdio's copy */
-	fseek(f, 0, SEEK_END);
-	file_handle *fh = new file_handle;
-	fh->f = f;
-	fh->size = ftell(f);
+	fh->size = f_size(&fh->fil);
 	fh->read_only = read_only;
 	fh->is_cdrom = is_cdrom;
-	ESP_LOGI(TAG, "opened %s (%lld KB%s)", name, (long long)(fh->size / 1024), read_only ? ", read only" : "");
+
+	/* Build the fast-seek map; a freshly copied image is a handful of fragments */
+	UINT entries = 64;
+	for (int tries = 0; tries < 6; tries++, entries *= 4) {
+		fh->clmt = (DWORD *)heap_caps_malloc(entries * sizeof(DWORD), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+		if (!fh->clmt) break;
+		fh->clmt[0] = entries;
+		fh->fil.cltbl = fh->clmt;
+		r = f_lseek(&fh->fil, CREATE_LINKMAP);
+		if (r == FR_OK) break;
+		fh->fil.cltbl = NULL;
+		heap_caps_free(fh->clmt);
+		fh->clmt = NULL;
+		if (r != FR_NOT_ENOUGH_CORE) break;
+	}
+	ESP_LOGI(TAG, "opened %s (%lld KB%s, %s)", name, (long long)(fh->size / 1024),
+	         read_only ? ", read only" : "",
+	         fh->clmt ? "fast seek" : "slow seek: no cluster map");
 	return fh;
 }
 
@@ -57,22 +91,32 @@ void Sys_close(void *arg)
 {
 	file_handle *fh = (file_handle *)arg;
 	if (!fh) return;
-	fclose(fh->f);
+	f_close(&fh->fil);
+	if (fh->clmt) heap_caps_free(fh->clmt);
 	delete fh;
 }
 
 size_t Sys_read(void *arg, void *buffer, loff_t offset, size_t length)
 {
 	file_handle *fh = (file_handle *)arg;
-	if (!fh || fseek(fh->f, (long)offset, SEEK_SET) != 0) return 0;
-	return fread(buffer, 1, length, fh->f);
+	if (!fh) return 0;
+	uint64 t0 = GetTicks_usec();
+	UINT n = 0;
+	if (f_lseek(&fh->fil, (FSIZE_t)offset) != FR_OK || f_read(&fh->fil, buffer, length, &n) != FR_OK) n = 0;
+	disk_reads++;
+	disk_read_kb += n / 1024;
+	disk_read_us += (uint32)(GetTicks_usec() - t0);
+	return n;
 }
 
 size_t Sys_write(void *arg, void *buffer, loff_t offset, size_t length)
 {
 	file_handle *fh = (file_handle *)arg;
-	if (!fh || fh->read_only || fseek(fh->f, (long)offset, SEEK_SET) != 0) return 0;
-	size_t n = fwrite(buffer, 1, length, fh->f);
+	if (!fh || fh->read_only) return 0;
+	UINT n = 0;
+	/* With a cluster map FatFs can't grow the file, which a disk image never needs */
+	if (offset + (loff_t)length > fh->size) length = offset < fh->size ? (size_t)(fh->size - offset) : 0;
+	if (f_lseek(&fh->fil, (FSIZE_t)offset) != FR_OK || f_write(&fh->fil, buffer, length, &n) != FR_OK) n = 0;
 	return n;
 }
 

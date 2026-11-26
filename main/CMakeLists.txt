@@ -45,5 +45,7 @@ idf_component_register(
 
 # Upstream code: quiet, fast, and no type-punning assumptions
 set_source_files_properties(${CORE} PROPERTIES COMPILE_OPTIONS "-w;-O2;-fno-strict-aliasing")
+set_source_files_properties(${B2}/uae_cpu/memory.cpp PROPERTIES COMPILE_OPTIONS
+    "-w;-O2;-fno-strict-aliasing;-include;${CMAKE_CURRENT_LIST_DIR}/psram_tables.h")
 target_compile_definitions(${COMPONENT_LIB} PRIVATE FPU_IEEE=1 EMULATED_68K=1)
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-variable -Wno-missing-field-initializers)

@@ -15,6 +15,7 @@
  *   type TEXT         type text on a US keyboard
  *   cmd X             press Command-X
  *   chime             play chime.wav from the card
+ *   panel             "@PANEL n pixels differ": panel image vs the Mac's screen
  *   wifi SSID PASS    save a Wi-Fi network (both hex-encoded) and join it
  *   tz TZ             set the time zone (POSIX TZ string)
  *   net               "@NET ..." Wi-Fi and clock status
@@ -285,6 +286,11 @@ static void handle(char *line)
 			out(l, strlen(l));
 			out("\n", 1);
 		}
+	}
+	else if (strcmp(line, "panel") == 0) {
+		char r[48];
+		int n = snprintf(r, sizeof(r), "@PANEL %d pixels differ\n", video_panel_mismatches());
+		out(r, n);
 	}
 	else if (strcmp(line, "chime") == 0) audio_play_chime(BOARD_CARD_DIR "/chime.wav");
 	else if (strcmp(line, "ping") == 0) out("@PONG\n", 6);

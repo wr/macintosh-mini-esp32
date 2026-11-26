@@ -135,8 +135,8 @@ static inline uae_u32 do_byteswap_16(uae_u32 v) { return __builtin_bswap16((uint
 #define ALWAYS_INLINE inline __attribute__((always_inline))
 #define memptr uint32
 
-/* The interpreter's 64K-entry opcode table (256 KB) lives in PSRAM so the
- * memory map, read on every Mac memory access, can stay on-chip; the cache keeps
+/* The interpreter's 64K-entry opcode table (256 KB) lives in PSRAM, like the
+ * memory map (psram_tables.h), so on-chip RAM can go to a bigger cache; the cache keeps
  * the busy entries close. This declaration comes before upstream's, and its
  * section attribute carries over to the definition in newcpu.cpp. */
 #ifdef __cplusplus

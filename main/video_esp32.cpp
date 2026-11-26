@@ -2,10 +2,11 @@
  * video_esp32.cpp - the Mac's screen
  *
  * The Mac draws into its own frame buffer in PSRAM, in Mac format (1 to 8
- * bits indexed, or 16-bit "thousands"). A task on core 0 compares each Mac
- * row with the last copy it drew, converts changed rows to RGB565 and writes
- * them into the panel, which is portrait, so each Mac row becomes a panel
- * column.
+ * bits indexed, or 16-bit "thousands"). Every 68k write to it goes through
+ * our memory bank, which marks the row dirty; a task on core 0 converts dirty
+ * rows to RGB565 and writes them into the panel, which is portrait, so each
+ * Mac row becomes a panel column. Once a second it also compares the whole
+ * screen with what it drew, in case something wrote it another way.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -16,6 +17,8 @@
 #include "video.h"
 #include "video_esp32.h"
 #include "board.h"
+#include "m68k.h"
+#include "memory.h"
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -33,6 +36,7 @@ static uint8 *frame;			/* the Mac's frame buffer */
 static uint8 *shadow;			/* what was last drawn, same layout */
 static uint16 lut[256];			/* palette as RGB565 */
 static volatile bool full_redraw = true;
+static volatile uint32 dirty_rows[(BOARD_SCREEN_H + 31) / 32];	/* one bit per Mac row */
 static video_depth depth = VDEPTH_8BIT;
 static uint32 bytes_per_row = SCREEN_W;
 
@@ -74,6 +78,50 @@ void esp32_monitor_desc::switch_to_current_mode(void)
 	apply_mode(get_current_mode());
 	set_mac_frame_base(MacFrameBaseMac);
 	InitFrameBufferMapping();
+	video_hook_frame_banks();
+}
+
+/* ------------------------------------------------ frame buffer memory bank */
+
+static inline void mark_dirty(uint32 offset, uint32 len)
+{
+	uint32 first = offset / bytes_per_row, last = (offset + len - 1) / bytes_per_row;
+	for (uint32 row = first; row <= last && row < SCREEN_H; row++)
+		__atomic_fetch_or(&dirty_rows[row >> 5], 1u << (row & 31), __ATOMIC_RELAXED);
+}
+
+static uae_u32 REGPARAM2 fb_lget(uaecptr addr) { return do_get_mem_long((uae_u32 *)(frame + (addr - MacFrameBaseMac))); }
+static uae_u32 REGPARAM2 fb_wget(uaecptr addr) { return do_get_mem_word((uae_u16 *)(frame + (addr - MacFrameBaseMac))); }
+static uae_u32 REGPARAM2 fb_bget(uaecptr addr) { return frame[addr - MacFrameBaseMac]; }
+static void REGPARAM2 fb_lput(uaecptr addr, uae_u32 l)
+{
+	uint32 o = addr - MacFrameBaseMac;
+	do_put_mem_long((uae_u32 *)(frame + o), l);
+	mark_dirty(o, 4);
+}
+static void REGPARAM2 fb_wput(uaecptr addr, uae_u32 w)
+{
+	uint32 o = addr - MacFrameBaseMac;
+	do_put_mem_word((uae_u16 *)(frame + o), w);
+	mark_dirty(o, 2);
+}
+static void REGPARAM2 fb_bput(uaecptr addr, uae_u32 b)
+{
+	uint32 o = addr - MacFrameBaseMac;
+	frame[o] = (uint8)b;
+	mark_dirty(o, 1);
+}
+static uae_u8 *REGPARAM2 fb_xlate(uaecptr addr) { return frame + (addr - MacFrameBaseMac); }
+
+static addrbank esp32_frame_bank = {fb_lget, fb_wget, fb_bget, fb_lput, fb_wput, fb_bput, fb_xlate};
+
+/* Point the frame buffer's 64 KB banks at our bank; call after anything that
+ * rebuilds the memory map (start-up, depth changes). */
+void video_hook_frame_banks(void)
+{
+	for (uint32 b = MacFrameBaseMac >> 16; b <= (MacFrameBaseMac + FRAME_BYTES - 1) >> 16; b++)
+		mem_banks[b] = &esp32_frame_bank;
+	full_redraw = true;
 }
 
 /* Convert one Mac row to RGB565 */
@@ -127,10 +175,16 @@ static void video_task(void *arg)
 	for (;;) {
 		vTaskDelay(pdMS_TO_TICKS(REFRESH_MS));
 		if (!panel) { panel = board_lcd_framebuffer(); continue; }
+		static int frames;
 		bool all = full_redraw;
 		full_redraw = false;
+		bool check = all || ++frames % 30 == 0;	/* once a second, compare everything */
+		uint32 rows[(SCREEN_H + 31) / 32];
+		for (int i = 0; i < (SCREEN_H + 31) / 32; i++) rows[i] = __atomic_exchange_n(&dirty_rows[i], 0, __ATOMIC_RELAXED);
 		bool any = false;
 		for (int y = 0; y < SCREEN_H; y++) {
+			bool marked = rows[y >> 5] & (1u << (y & 31));
+			if (!marked && !check) continue;
 			const uint8 *src = frame + y * bytes_per_row;
 			uint8 *old = shadow + y * bytes_per_row;
 			if (!all && memcmp(src, old, bytes_per_row) == 0) continue;
@@ -193,4 +247,21 @@ bool video_snapshot_info(int *w, int *h, int *bits, uint32 *row_bytes, const uin
 	*pixels = frame;
 	*palette = lut;
 	return true;
+}
+
+/* For the USB "panel" check: how many pixels on the panel differ from what
+ * the Mac's frame buffer says they should be. */
+int video_panel_mismatches(void)
+{
+	static uint16 row[SCREEN_W];
+	uint16 *panel = board_lcd_framebuffer();
+	if (!panel) return -1;
+	int bad = 0;
+	for (int y = 0; y < SCREEN_H; y++) {
+		convert_row(frame + y * bytes_per_row, row);
+		const uint16 *p = panel + (BOARD_PANEL_W - 1 - y);
+		for (int x = 0; x < SCREEN_W; x++, p += BOARD_PANEL_W)
+			if (*p != row[x]) bad++;
+	}
+	return bad;
 }

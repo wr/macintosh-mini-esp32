@@ -22,4 +22,8 @@ $CXX -w -c $INC -o "$OUT/readcpu.o" "$UAE/readcpu.cpp"
 $CXX -w -c $INC -o "$OUT/cpudefs.o" "$OUT/cpudefs.cpp"
 $CXX -o "$OUT/gencpu" "$OUT/gencpu.o" "$OUT/readcpu.o" "$OUT/cpudefs.o"
 (cd "$OUT" && ./gencpu)
+# The opcode tables (74 KB) are only read once, to fill the dispatch table at
+# start-up: keep them in flash rather than on-chip RAM.
+sed -i.bak -E 's/^struct cputbl CPUFUNC\(op_smalltbl_([0-9])\)\[\] = \{/struct cputbl CPUFUNC(op_smalltbl_\1)[] __attribute__((section(".rodata.op_smalltbl_\1"))) = {/' "$OUT/cpustbl.cpp"
+rm -f "$OUT/cpustbl.cpp.bak"
 rm -f "$OUT"/*.o "$OUT/build68k" "$OUT/gencpu"

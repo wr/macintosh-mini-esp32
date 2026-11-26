@@ -18,6 +18,7 @@
 #include "video.h"
 #include "board.h"
 #include "control.h"
+#include "video_esp32.h"
 #include "audio_esp32.h"
 #include "net.h"
 
@@ -118,14 +119,19 @@ static void one_second(void)
 		uint32 b = instr_blocks;
 		uint32 best = best_block_cycles;
 		best_block_cycles = 0xffffffff;
-		ESP_LOGI(TAG, "68k: %.1f MIPS average, %.1f MIPS flat out (%lu cycles per instruction)",
-		         (b - last_blocks) * 65536.0 / 10e6, 400.0 * 65536 / best, (unsigned long)(best / 65536));
+		extern volatile uint32 disk_reads, disk_read_kb, disk_read_us;
+		static uint32 lr, lk, lu;
+		ESP_LOGI(TAG, "68k: %.1f MIPS average, %.1f MIPS flat out (%lu cycles per instruction); disk: %lu reads, %lu KB, %lu ms",
+		         (b - last_blocks) * 65536.0 / 10e6, 400.0 * 65536 / best, (unsigned long)(best / 65536),
+		         (unsigned long)(disk_reads - lr), (unsigned long)(disk_read_kb - lk), (unsigned long)((disk_read_us - lu) / 1000));
+		lr = disk_reads; lk = disk_read_kb; lu = disk_read_us;
 		last_blocks = b;
 	}
 	if (++seconds >= 60) {
 		seconds = 0;
 		if (memcmp(last_xpram, XPRAM, XPRAM_SIZE)) {
-			memcpy(last_xpram, XPRAM, XPRAM_SIZE);
+			video_hook_frame_banks();
+	memcpy(last_xpram, XPRAM, XPRAM_SIZE);
 			SaveXPRAM();
 		}
 	}
@@ -273,11 +279,15 @@ extern "C" void app_main(void)
 		ESP_LOGE(TAG, "Basilisk II init failed");
 		return;
 	}
+	video_hook_frame_banks();
 	memcpy(last_xpram, XPRAM, XPRAM_SIZE);
 
 	xTaskCreatePinnedToCore(tick_task, "tick", 4096, NULL, 10, NULL, 0);
 	/* Lowest priority: the 68k never blocks, so anything else that lands on
 	 * core 1 (lwIP, Wi-Fi, timers) has to be able to preempt it. */
-	if (xTaskCreatePinnedToCore(cpu_task, "68k", 32 * 1024, NULL, 5, NULL, 1) != pdPASS)
-		ESP_LOGE(TAG, "no on-chip memory for the 68k's stack; the Mac can't start");
+	/* The 68k's stack is reserved at build time in on-chip RAM, so it can't
+	 * lose out at start-up to Wi-Fi and the bigger cache. */
+	static StackType_t cpu_stack[24 * 1024 / sizeof(StackType_t)];
+	static StaticTask_t cpu_tcb;
+	xTaskCreateStaticPinnedToCore(cpu_task, "68k", sizeof(cpu_stack) / sizeof(StackType_t), NULL, 5, cpu_stack, &cpu_tcb, 1);
 }

@@ -113,7 +113,7 @@ def save_shot(path, head, blob):
     pixels = blob[512:]
     rows = []
     for y in range(height):
-        src = pixels[y * row_bytes:(y + 1) * row_bytes]
+        src = pixels[y * row_bytes:(y + 1) * row_bytes].ljust(row_bytes, b"\0")
         if bits == 16:
             row = b"".join(rgb565(((p >> 10 & 31) << 11) | ((p >> 5 & 31) << 6) | (p & 31))
                            for p in struct.unpack(">%dH" % width, src[:width * 2]))
