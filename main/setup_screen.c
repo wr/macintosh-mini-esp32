@@ -329,5 +329,5 @@ void setup_screen_show(const setup_screen_t *s)
 		const uint8_t *row = canvas + y * W;
 		for (int x = 0; x < W; x++, p += BOARD_PANEL_W) *p = row[x] ? 0x0000 : 0xe71c;	/* white as the panel shows it, see video_esp32.cpp */
 	}
-	board_lcd_flush(0, BOARD_PANEL_H - 1);
+	board_lcd_flush(0, BOARD_PANEL_H);
 }

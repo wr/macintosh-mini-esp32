@@ -22,7 +22,6 @@ static const char *TAG = "lcd";
 
 /* Timing from Waveshare's 28DPI-DTBO overlays: 26.88 MHz, 640 x 700, ~60 Hz */
 #define LCD_PCLK_HZ 26880000
-#define LCD_BOUNCE_LINES 20
 
 #define PIN_PCLK 47
 #define PIN_DE 48
@@ -100,7 +99,11 @@ bool board_lcd_init(void)
 		.data_width = 16,
 		.bits_per_pixel = 16,
 		.num_fbs = 1,
-		.bounce_buffer_size_px = LCD_BOUNCE_LINES * BOARD_PANEL_W,
+		/* No bounce buffers: the panel's DMA reads the frame buffer in PSRAM
+		 * directly. With bounce buffers the CPU refills them line by line, and
+		 * a refill missed while flash is busy (saving settings, an update)
+		 * shifts the picture for good. */
+		.bounce_buffer_size_px = 0,
 		.dma_burst_size = 64,
 		.hsync_gpio_num = PIN_HSYNC,	/* both active low, as in the overlay */
 		.vsync_gpio_num = PIN_VSYNC,
@@ -108,7 +111,6 @@ bool board_lcd_init(void)
 		.pclk_gpio_num = PIN_PCLK,
 		.disp_gpio_num = -1,
 		.flags.fb_in_psram = 1,
-		.flags.bb_invalidate_cache = 1,
 	};
 	for (int i = 0; i < SOC_LCDCAM_RGB_DATA_WIDTH; i++)
 		cfg.data_gpio_nums[i] = i < 16 ? data_pins[i] : -1;

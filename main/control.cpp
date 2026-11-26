@@ -342,7 +342,7 @@ static void handle(char *line)
 				uint16 *p = panel + (BOARD_PANEL_W - 1 - y);
 				for (int x = 0; x < BOARD_SCREEN_W; x++, p += BOARD_PANEL_W) *p = c;
 			}
-			board_lcd_flush(0, BOARD_PANEL_H - 1);
+			board_lcd_flush(0, BOARD_PANEL_H);
 			out("@OK\n", 4);
 			vTaskDelay(pdMS_TO_TICKS(60000));
 			video_hold = false;
