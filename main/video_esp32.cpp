@@ -36,6 +36,7 @@ static uint8 *frame;			/* the Mac's frame buffer */
 static uint8 *shadow;			/* what was last drawn, same layout */
 static uint16 lut[256];			/* palette as RGB565 */
 static volatile bool full_redraw = true;
+volatile bool video_hold;	/* leave the panel alone (USB "bars" test) */
 static volatile uint32 dirty_rows[(BOARD_SCREEN_H + 31) / 32];	/* one bit per Mac row */
 static video_depth depth = VDEPTH_8BIT;
 static uint32 bytes_per_row = SCREEN_W;
@@ -191,6 +192,7 @@ static void video_task(void *arg)
 	for (;;) {
 		vTaskDelay(pdMS_TO_TICKS(REFRESH_MS));
 		if (!panel) { panel = board_lcd_framebuffer(); continue; }
+		if (video_hold) { full_redraw = true; continue; }
 		static int frames;
 		bool all = full_redraw;
 		full_redraw = false;

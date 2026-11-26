@@ -121,6 +121,14 @@ bool board_lcd_init(void)
 		ESP_LOGE(TAG, "RGB panel setup failed: %s", esp_err_to_name(err));
 		return false;
 	}
+	/* Jumper wires are slow to switch: drive the screen's lines as hard as the
+	 * P4 can, or a lone dark pixel between light ones comes out tinted. */
+	for (int i = 0; i < 16; i++)
+		if (data_pins[i] >= 0) gpio_set_drive_capability(data_pins[i], GPIO_DRIVE_CAP_3);
+	gpio_set_drive_capability(PIN_PCLK, GPIO_DRIVE_CAP_3);
+	gpio_set_drive_capability(PIN_DE, GPIO_DRIVE_CAP_3);
+	gpio_set_drive_capability(PIN_HSYNC, GPIO_DRIVE_CAP_3);
+	gpio_set_drive_capability(PIN_VSYNC, GPIO_DRIVE_CAP_3);
 	memset(fb, 0, BOARD_PANEL_W * BOARD_PANEL_H * 2);
 	board_lcd_flush(0, BOARD_PANEL_H);
 	board_backlight(100);

@@ -15,6 +15,8 @@
  *   type TEXT         type text on a US keyboard
  *   cmd X             press Command-X
  *   chime             play chime.wav from the card
+ *   bars              60 s of colour stripes on the screen, one per colour wire
+ *   wirecheck         which screen wires land on ground or a supply (restarts)
  *   press 1|2|3       act as if SW1 (shut down) or SW2 (restart) was pressed, or SW2 held 10 s (setup)
  *   pintest on|off    log "@PIN ..." when the dial or button pins change, instead of acting
  *   panel             "@PANEL n pixels differ": panel image vs the Mac's screen
@@ -326,6 +328,27 @@ static void handle(char *line)
 	else if (strcmp(line, "pintest on") == 0) board_controls_pin_test(true);
 	else if (strcmp(line, "pintest off") == 0) board_controls_pin_test(false);
 	else if (strcmp(line, "chime") == 0) audio_play_chime(BOARD_CARD_DIR "/chime.wav");
+	else if (strcmp(line, "bars") == 0) {
+		/* Twelve stripes, top to bottom on the Mac's screen: black, white, then each
+		 * wired colour line on its own (R5 R4 R3, G5 G4 G3 G2, B5 B4 B3). 60 s. */
+		extern volatile bool video_hold;
+		static const uint16 bars[12] = {0x0000, 0xffff, 1 << 15, 1 << 14, 1 << 13, 1 << 10, 1 << 9, 1 << 8, 1 << 7, 1 << 4, 1 << 3, 1 << 2};
+		uint16 *panel = board_lcd_framebuffer();
+		if (panel) {
+			video_hold = true;
+			vTaskDelay(pdMS_TO_TICKS(100));
+			for (int y = 0; y < BOARD_SCREEN_H; y++) {
+				uint16 c = bars[y * 12 / BOARD_SCREEN_H];
+				uint16 *p = panel + (BOARD_PANEL_W - 1 - y);
+				for (int x = 0; x < BOARD_SCREEN_W; x++, p += BOARD_PANEL_W) *p = c;
+			}
+			board_lcd_flush(0, BOARD_PANEL_H - 1);
+			out("@OK\n", 4);
+			vTaskDelay(pdMS_TO_TICKS(60000));
+			video_hold = false;
+		}
+		return;
+	}
 	else if (strcmp(line, "wirecheck") == 0) {
 		/* Which screen wires land on ground or a supply at the screen end. Takes the
 		 * pins from the screen, so the board restarts afterwards. */
