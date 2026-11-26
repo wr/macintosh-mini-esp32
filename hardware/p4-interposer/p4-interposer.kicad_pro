@@ -352,6 +352,10 @@
       {
         "netclass": "Supply",
         "pattern": "+3V3"
+      },
+      {
+        "netclass": "Power",
+        "pattern": "/BOOST_OUT"
       }
     ]
   },

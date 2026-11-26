@@ -29,7 +29,9 @@ Pins 20 and 25 of the P4 board's left header, both ground, aren't connected on t
 
 ## Power
 
-The clock's battery gives about 3.0–4.2 V, and the P4 board's own 3.3 V regulator needs at least 4.5 V, so on the battery alone the board starts and then resets. U1, a TI TPS61023, boosts the battery to 5.06 V (set by R1 and R2) for the P4 board's 5V pins and the screen, and is sized for 1.5 A. If the P4 board's USB-C port is plugged in as well, the P4 board's own ideal diode keeps the two supplies apart, and the higher one powers it.
+The clock's battery gives about 3.0–4.2 V, and the P4 board's own 3.3 V regulator needs at least 4.5 V, so on the battery alone the board starts and then resets. U1, a TI TPS61023, boosts the battery to 5.06 V (set by R1 and R2) for the P4 board's 5V pins and the screen, and is sized for 1.5 A.
+
+Q1, Q2, R3 and R4 make a one-way switch (an ideal diode) between the converter and the 5V pins: power can flow from the converter to the P4 board, never back. It matters when the clock is switched on and the P4 board's USB-C port is plugged in as well. The higher of the two supplies then powers the board, the P4 board's own ideal diode keeps the battery's power out of the USB cable, and this switch keeps the USB power out of the battery. Without it, a USB supply above about 5.1 V would flow backwards through the converter into the battery and charge it with no control.
 
 ## Bill of materials
 
@@ -45,6 +47,10 @@ The clock's battery gives about 3.0–4.2 V, and the P4 board's own 3.3 V regula
 | C2 | 1 | 10 µF 25 V X5R 0805 — Samsung `CL21A106KAYNNNE` | [`C15850`](https://www.lcsc.com/product-detail/C15850.html) | P4 |
 | R1 | 1 | 750 kΩ 1% 0402 — UNI-ROYAL `0402WGF7503TCE` | [`C122545`](https://www.lcsc.com/product-detail/C122545.html) | P4 |
 | R2 | 1 | 100 kΩ 1% 0402 — UNI-ROYAL `0402WGF1003TCE` | [`C25741`](https://www.lcsc.com/product-detail/C25741.html) | P4 |
+| Q1 | 1 | P-channel MOSFET, 30 V 4 A, SOT-23 — AOS `AO3401A` | [`C15127`](https://www.lcsc.com/product-detail/C15127.html) | P4 |
+| Q2 | 1 | Dual PNP transistor, SOT-363 — JSCJ `MMDT3906` | [`C20534`](https://www.lcsc.com/product-detail/C20534.html) | P4 |
+| R3 | 1 | 10 kΩ 1% 0402 — UNI-ROYAL `0402WGF1002TCE` | [`C25744`](https://www.lcsc.com/product-detail/C25744.html) | P4 |
+| R4 | 1 | 51 kΩ 1% 0402 — UNI-ROYAL `0402WGF5102TCE` | [`C25794`](https://www.lcsc.com/product-detail/C25794.html) | P4 |
 
 Both sides carry parts, so order two-sided assembly; J2 and J4 are through-hole. Order blue solder mask and white silkscreen to match the Pi interposer. The schematic carries the same `MPN` and `LCSC` fields, so a BOM exported from it matches this table.
 
