@@ -1,4 +1,9 @@
-# Name,   Type, SubType, Offset,  Size
-nvs,      data, nvs,     0x9000,  0x6000
-phy_init, data, phy,     0xf000,  0x1000
-factory,  app,  factory, 0x10000, 4M
+# Name,   Type, SubType, Offset,   Size
+# Two app slots: updates go to the one not running, and the Mini goes back
+# to the other if a new version fails to start. NVS keeps its place, so Wi-Fi
+# and settings survive the change from the old single-slot layout.
+nvs,      data, nvs,     0x9000,   0x6000
+otadata,  data, ota,     0xf000,   0x2000
+phy_init, data, phy,     0x11000,  0x1000
+ota_0,    app,  ota_0,   0x20000,  6M
+ota_1,    app,  ota_1,   0x620000, 6M

@@ -8,11 +8,19 @@ It's an experiment while the Raspberry Pi Zero 2 W is hard to buy. It works on a
 
 - Waveshare ESP32-P4-NANO (the WIFI6-DB version is what it's tested on)
 - Waveshare 2.8inch DPI LCD, the screen the Pi build uses, and the Maclock's dial and buttons, wired as in [docs/wiring.md](docs/wiring.md). The [P4 interposer](hardware/p4-interposer/) is a plug-in board for the same connections, with a boost converter so the clock's battery can run the P4 board; it's designed but not built yet.
-- A microSD card formatted FAT32, with these files in its top folder:
-  - `ROM`: a 68k Mac ROM (`064DC91D` is a common one), the same file the Pi build uses
-  - a disk image ending in `.hda`, `.dsk` or `.img`, for example the Mini's [Mac OS 8.1 disk](https://archive.org/details/macos-8.1-basilisk-ii)
-  - optional: `chime.wav`, the startup chime (16-bit WAV at 22 kHz; any of the Pi build's [chimes](https://github.com/wr/macintosh-mini/tree/main/emulators/chimes))
-  - optional: `prefs`, Basilisk II settings, one per line (`ramsize 25165824`, `disk /sd/name.hda`)
+- A microSD card of 2 GB or more
+- A 68k Mac ROM (`064DC91D` is a common one), the same file the Pi build uses
+
+## Set it up
+
+1. Install the firmware from the [install page](https://wr.github.io/macintosh-mini-esp32/) in Chrome or Edge, with the board plugged into your computer. (Or build it yourself, below.)
+2. The Mini's screen shows a QR code for its own Wi-Fi network, "Macintosh Mini XXXX". Join it on your phone and pick your Wi-Fi.
+3. Scan the next code on the screen and add the ROM, from a file or a link.
+4. Pick a startup chime, your time zone and night dimming. The Mini downloads Mac OS 8.1 from the [Internet Archive](https://archive.org/details/macos-8.1-basilisk-ii) meanwhile, then starts the Mac.
+
+If the card can't be used as it is, the Mini offers to erase it. A card already set up by hand still works: the ROM as `ROM` and a disk image (`.hda`, `.dsk` or `.img`) in its top folder, with an optional `prefs` file of Basilisk II settings.
+
+Settings stay at `macintosh-mini.local` on your Wi-Fi. To join a different network, hold the left button for 10 seconds. Updates install themselves at the next start.
 
 ## Build and flash
 
@@ -38,4 +46,4 @@ python3 tools/mac.py click 20 10
 
 ## Licence
 
-GPL-2.0-or-later, like Basilisk II. Basilisk II itself is in `third_party/macemu` as a git submodule. The interposer in `hardware/` is CERN-OHL-S-2.0.
+GPL-2.0-or-later, like Basilisk II. Basilisk II itself is in `third_party/macemu` as a git submodule. The setup screen's font is drawn from Terminus Font, under the SIL Open Font License (`LICENSES/OFL-1.1.txt`). The interposer in `hardware/` is CERN-OHL-S-2.0.

@@ -22,7 +22,13 @@
 extern "C" {
 #endif
 
-bool board_card_init(void);
+typedef enum { CARD_OK, CARD_MISSING, CARD_UNUSABLE } card_state_t;
+card_state_t board_card_init(void);	/* call again to look for a card that wasn't there */
+card_state_t board_card_state(void);
+bool board_card_erase(void);	/* make a FAT32 card of it; everything on it is lost */
+uint64_t board_card_size_mb(void);
+uint64_t board_card_free_mb(void);
+const char *board_card_format_name(void);
 bool board_lcd_init(void);
 uint16_t *board_lcd_framebuffer(void);	/* panel layout, RGB565, PSRAM */
 void board_lcd_flush(int first_row, int last_row);	/* write cached rows back for scanout */

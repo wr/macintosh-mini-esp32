@@ -22,6 +22,11 @@
 #include "audio_esp32.h"
 #include "net.h"
 #include "board_controls.h"
+#include "settings.h"
+#include "setup.h"
+#include "update.h"
+#include "usb_input.h"
+#include "adb.h"
 
 #include <dirent.h>
 #include <strings.h>
@@ -29,6 +34,7 @@
 #include "esp_cpu.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -122,6 +128,8 @@ static void one_second(void)
 		best_block_cycles = 0xffffffff;
 		extern volatile uint32 disk_reads, disk_read_kb, disk_read_us;
 		static uint32 lr, lk, lu;
+		ESP_LOGI(TAG, "on-chip RAM free: %u KB (largest block %u KB)", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+		         (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
 		ESP_LOGI(TAG, "68k: %.1f MIPS average, %.1f MIPS flat out (%lu cycles per instruction); disk: %lu reads, %lu KB, %lu ms",
 		         (b - last_blocks) * 65536.0 / 10e6, 400.0 * 65536 / best, (unsigned long)(best / 65536),
 		         (unsigned long)(disk_reads - lr), (unsigned long)(disk_read_kb - lk), (unsigned long)((disk_read_us - lu) / 1000));
@@ -168,16 +176,32 @@ static void cpu_task(void *arg)
 	QuitEmulator();
 }
 
+/* ---------------------------------------------------------------- USB mouse and keyboard */
+
+bool mac_started_flag(void);
+
+extern "C" void mac_mouse_moved(int x, int y) { if (mac_started_flag()) ADBMouseMoved(x, y); }
+extern "C" void mac_mouse_button(bool down) { if (!mac_started_flag()) return; if (down) ADBMouseDown(0); else ADBMouseUp(0); }
+extern "C" void mac_key(int code, bool down) { if (!mac_started_flag()) return; if (down) ADBKeyDown(code); else ADBKeyUp(code); }
+
 /* ---------------------------------------------------------------- buttons */
 
 extern void SysFlushAll(void);
 
+static volatile bool mac_started;
+bool mac_started_flag(void) { return mac_started; }
+
 static void on_button(controls_action action)
 {
-	SaveXPRAM();
-	SysFlushAll();
+	if (mac_started) {
+		SaveXPRAM();
+		SysFlushAll();
+		/* The owner used the Mac and chose to stop: this version works */
+		if (esp_timer_get_time() > 120 * 1000000LL) update_keep_running_version();
+	}
 	if (action == CONTROLS_SHUT_DOWN) board_controls_sleep();
-	else esp_restart();
+	if (action == CONTROLS_SETUP) setup_request_next_start();
+	esp_restart();
 }
 
 /* ---------------------------------------------------------------- start-up */
@@ -257,15 +281,16 @@ extern "C" void app_main(void)
 	control_init();
 
 	if (!board_lcd_init()) ESP_LOGE(TAG, "screen failed; carrying on without it");
-	if (!board_card_init()) {
-		ESP_LOGE(TAG, "%s", GetString(STR_NO_SD_CARD_ERR));
-		return;
-	}
+	setup_wait_for_card();
 
 	net_init();	/* after the card: the C5 link shares the SD controller */
 	board_controls_init(on_button);
 	audio_board_init();
-	audio_play_chime(BOARD_CARD_DIR "/chime.wav");
+	setup_run(setup_requested());
+	settings_start_dimmer();
+
+	char chime[96];
+	if (settings_chime_path(chime, sizeof(chime), false)) audio_play_chime(chime);
 
 	int argc = 0;
 	char **argv = NULL;
@@ -289,6 +314,10 @@ extern "C" void app_main(void)
 
 	if (!load_rom()) return;
 
+	/* AppleTalk over Wi-Fi takes its address from the Wi-Fi one: give the
+	 * radio a few seconds to join before the Mac's network starts */
+	for (int i = 0; i < 100 && net_has_saved_network() && !net_connected(); i++) vTaskDelay(pdMS_TO_TICKS(100));
+
 	if (!InitAll(NULL)) {
 		ESP_LOGE(TAG, "Basilisk II init failed");
 		return;
@@ -296,6 +325,8 @@ extern "C" void app_main(void)
 	video_hook_frame_banks();
 	memcpy(last_xpram, XPRAM, XPRAM_SIZE);
 
+	mac_started = true;
+	usb_input_init();
 	xTaskCreatePinnedToCore(tick_task, "tick", 4096, NULL, 10, NULL, 0);
 	/* Lowest priority: the 68k never blocks, so anything else that lands on
 	 * core 1 (lwIP, Wi-Fi, timers) has to be able to preempt it. */
@@ -304,4 +335,5 @@ extern "C" void app_main(void)
 	static StackType_t cpu_stack[24 * 1024 / sizeof(StackType_t)];
 	static StaticTask_t cpu_tcb;
 	xTaskCreateStaticPinnedToCore(cpu_task, "68k", sizeof(cpu_stack) / sizeof(StackType_t), NULL, 5, cpu_stack, &cpu_tcb, 1);
+	update_start();
 }

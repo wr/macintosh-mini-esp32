@@ -2,8 +2,8 @@
  * board_lcd.c - the Pi's Waveshare 2.8inch DPI LCD on the P4's parallel RGB port
  *
  * The panel needs no init commands (Waveshare's Pi overlays only set pins and
- * timing). Wiring: 12-bit colour in DE mode, no sync wires; the panel's two
- * lowest bits of each colour are tied to ground. See docs/wiring.md.
+ * timing). Wiring: 10-bit colour with data enable and both syncs; the
+ * panel's unused low colour bits are tied to ground. See docs/wiring.md.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -22,7 +22,6 @@ static const char *TAG = "lcd";
 
 /* Timing from Waveshare's 28DPI-DTBO overlays: 26.88 MHz, 640 x 700, ~60 Hz */
 #define LCD_PCLK_HZ 26880000
-#define LCD_BOUNCE_LINES 10
 
 #define PIN_PCLK 47
 #define PIN_DE 48
@@ -31,13 +30,17 @@ static const char *TAG = "lcd";
  * pin is only JTAG TMS: it doesn't pick the boot mode and isn't part of the
  * SDIO link, so the screen and Wi-Fi can share it. */
 
-/* 12-bit colour: the top 4 bits of each RGB565 channel. The low data lines
- * (D0, D5, D6, D11) are left off so GPIO 6, 20, 21 and 36 are free for the
- * dial and buttons; the panel's low colour inputs are tied to ground. */
+/* 10-bit colour: the top bits of each RGB565 channel (3 red, 4 green, 3 blue).
+ * The low data lines are left off so GPIO 6, 20, 21 and 36 are free for the
+ * dial and buttons and GPIO 2 and 26 can carry the syncs; the panel's low
+ * colour inputs are tied to ground. The panel needs HSYNC and VSYNC: without
+ * them it keeps its backlight off (tried on a Pi Mini by cutting them). */
+#define PIN_VSYNC 2
+#define PIN_HSYNC 26
 static const int data_pins[16] = {
-	-1, 2, 3, 4, 5,          /* B2..B5 <- D1..D4 */
+	-1, -1, 3, 4, 5,         /* B3..B5 <- D2..D4 */
 	-1, -1, 22, 23, 24, 25,  /* G2..G5 <- D7..D10 */
-	-1, 26, 27, 32, 33,      /* R2..R5 <- D12..D15 */
+	-1, -1, 27, 32, 33,      /* R3..R5 <- D13..D15 */
 };
 
 static esp_lcd_panel_handle_t panel;
@@ -96,15 +99,18 @@ bool board_lcd_init(void)
 		.data_width = 16,
 		.bits_per_pixel = 16,
 		.num_fbs = 1,
-		.bounce_buffer_size_px = LCD_BOUNCE_LINES * BOARD_PANEL_W,
+		/* No bounce buffers: the panel's DMA reads the frame buffer in PSRAM
+		 * directly. With bounce buffers the CPU refills them line by line, and
+		 * a refill missed while flash is busy (saving settings, an update)
+		 * shifts the picture for good. */
+		.bounce_buffer_size_px = 0,
 		.dma_burst_size = 64,
-		.hsync_gpio_num = -1,
-		.vsync_gpio_num = -1,
+		.hsync_gpio_num = PIN_HSYNC,	/* both active low, as in the overlay */
+		.vsync_gpio_num = PIN_VSYNC,
 		.de_gpio_num = PIN_DE,
 		.pclk_gpio_num = PIN_PCLK,
 		.disp_gpio_num = -1,
 		.flags.fb_in_psram = 1,
-		.flags.bb_invalidate_cache = 1,
 	};
 	for (int i = 0; i < SOC_LCDCAM_RGB_DATA_WIDTH; i++)
 		cfg.data_gpio_nums[i] = i < 16 ? data_pins[i] : -1;
@@ -117,6 +123,14 @@ bool board_lcd_init(void)
 		ESP_LOGE(TAG, "RGB panel setup failed: %s", esp_err_to_name(err));
 		return false;
 	}
+	/* Jumper wires are slow to switch: drive the screen's lines as hard as the
+	 * P4 can, or a lone dark pixel between light ones comes out tinted. */
+	for (int i = 0; i < 16; i++)
+		if (data_pins[i] >= 0) gpio_set_drive_capability(data_pins[i], GPIO_DRIVE_CAP_3);
+	gpio_set_drive_capability(PIN_PCLK, GPIO_DRIVE_CAP_3);
+	gpio_set_drive_capability(PIN_DE, GPIO_DRIVE_CAP_3);
+	gpio_set_drive_capability(PIN_HSYNC, GPIO_DRIVE_CAP_3);
+	gpio_set_drive_capability(PIN_VSYNC, GPIO_DRIVE_CAP_3);
 	memset(fb, 0, BOARD_PANEL_W * BOARD_PANEL_H * 2);
 	board_lcd_flush(0, BOARD_PANEL_H);
 	board_backlight(100);

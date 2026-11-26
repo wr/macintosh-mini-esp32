@@ -1,0 +1,50 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Install Macintosh Mini</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&family=IBM+Plex+Sans:wght@400;600&display=swap">
+<script type="module" src="https://unpkg.com/esp-web-tools@10.5.2/dist/web/install-button.js?module"></script>
+<style>
+  :root { color-scheme: light; --ink: #16191d; --muted: #5b636d; --line: #d8dce1; --bg: #ffffff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.55 "IBM Plex Sans", -apple-system, system-ui, sans-serif; }
+  main { max-width: 34rem; margin: 0 auto; padding: 56px max(20px, env(safe-area-inset-left)) 64px; }
+  .kicker { font: 500 12px "IBM Plex Mono", ui-monospace, Menlo, monospace; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  h1 { font-size: 30px; line-height: 1.2; margin: 8px 0 18px; text-wrap: balance; }
+  ol { padding-left: 22px; margin: 0 0 26px; }
+  li { margin: 6px 0; }
+  .install button, .go { font: 600 17px "IBM Plex Sans", system-ui, sans-serif; background: var(--ink); color: #fff; border: 0; border-radius: 8px; padding: 12px 26px; cursor: pointer; }
+  .install button:focus-visible { outline: 3px solid #2f5fd0; outline-offset: 2px; }
+  .fine { font-size: 14px; color: var(--muted); margin-top: 16px; }
+  .note { border-left: 3px solid var(--line); padding: 2px 0 2px 14px; color: var(--muted); font-size: 15px; }
+  a { color: var(--ink); }
+</style>
+</head>
+<body>
+<main>
+  <div class="kicker">Macintosh Mini · ESP32 board</div>
+  <h1>Install the Mini's software</h1>
+  <ol>
+    <li>Plug the Mini into this computer with a USB-C cable.</li>
+    <li>Click Install and pick the Mini from the list.</li>
+    <li>When it's done, the Mini starts and shows its setup screen.</li>
+  </ol>
+  <esp-web-install-button class="install" manifest="manifest.json">
+    <button slot="activate">Install</button>
+    <p slot="unsupported" class="note">This page needs Chrome or Edge on a computer: other browsers can't talk to a board over USB. Open this page in one of those to install.</p>
+    <p slot="not-allowed" class="note">This page needs a secure connection (https) to talk to the board.</p>
+  </esp-web-install-button>
+  <p class="fine"><span id="version">The latest version</span> · Takes about a minute. Your Wi-Fi and settings stay put.</p>
+  <p class="fine">Minis on Wi-Fi update themselves, so you only need this page once.</p>
+</main>
+<script>
+  fetch("manifest.json").then(r => r.json()).then(m => {
+    if (m.version && m.version !== "@VERSION@") document.getElementById("version").textContent = "Version " + m.version;
+  }).catch(() => {});
+</script>
+</body>
+</html>
