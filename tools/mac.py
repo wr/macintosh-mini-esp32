@@ -126,6 +126,66 @@ def save_shot(path, head, blob):
     print("wrote %s (%dx%d, %d-bit)" % (path, width, height, bits))
 
 
+def ask(port, line, wait=20.0):
+    """Send one line, wait for its own @OK or @ERR line. True on @OK, or the
+    offset from an "@AT n" reply."""
+    port.write((line + "\n").encode())
+    end = time.time() + wait
+    buf = b""
+    while time.time() < end:
+        buf += port.read(256)
+        lines = buf.split(b"\n")
+        for l in lines[:-1]:
+            if l.strip() == b"@OK":
+                return True
+            if l.startswith(b"@AT "):
+                return int(l.split()[1])
+            if l.startswith(b"@ERR"):
+                return False
+    print("\nNo answer from the board. Last output:", buf[-200:].decode(errors="replace"))
+    return False
+
+
+def radio(port, path):
+    """Show the C5's firmware version, or update it from a .bin over the USB link."""
+    port.reset_input_buffer()
+    if not path:
+        port.write(b"radio version\n")
+        end = time.time() + 5
+        buf = b""
+        while time.time() < end and b"@RADIO" not in buf:
+            buf += port.read(256)
+        line = [l for l in buf.split(b"\n") if l.startswith(b"@RADIO")]
+        print("Radio firmware:", line[0][7:].decode() if line else "no answer")
+        return
+    data = open(path, "rb").read()
+    if not ask(port, "radio begin", 30):
+        sys.exit("The radio didn't start the update.")
+    chunk = 1024
+    i, tries = 0, 0
+    while i < len(data):
+        piece = data[i:i + chunk]
+        result = ask(port, "radio data %d %d %s" % (i, len(piece), base64.b64encode(piece).decode()), 10)
+        if result is True:
+            i += len(piece)
+            tries = 0
+        elif result is not False and isinstance(result, int):
+            i = result          # the board is somewhere else; carry on from there
+        else:
+            tries += 1      # the radio is busy (erasing flash): wait and send the same chunk again
+            if tries > 30:
+                sys.exit("Update stopped at %d of %d bytes; the radio keeps its old firmware." % (i, len(data)))
+            time.sleep(2)
+        pct = 100 * i // len(data)
+        if pct != getattr(radio, "_last", -1) and pct % 2 == 0:
+            radio._last = pct
+            print("%s %3d%%" % (time.strftime("%H:%M:%S"), pct), flush=True)
+    print()
+    if not ask(port, "radio end", 60):
+        sys.exit("The radio didn't accept the new firmware; it keeps the old one.")
+    print("Updated. The board is restarting.")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--port")
@@ -143,6 +203,8 @@ def main():
     sub.add_parser("wifi").add_argument("ssid", nargs="?")
     sub.add_parser("tz").add_argument("tz")
     sub.add_parser("net")
+    r = sub.add_parser("radio")
+    r.add_argument("bin", nargs="?", help="ESP-Hosted firmware for the C5 (network_adapter.bin); omit to show the version")
     sub.add_parser("down")
     sub.add_parser("up")
     sub.add_parser("log").add_argument("seconds", type=float)
@@ -159,6 +221,8 @@ def main():
         if not command(port, line.rstrip()):
             sys.exit("The board didn't save the network.")
         print("Saved. The board is joining %s." % a.ssid)
+    elif a.cmd == "radio":
+        radio(port, a.bin)
     elif a.cmd == "net":
         port.reset_input_buffer()
         port.write(b"net\n")

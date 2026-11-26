@@ -18,6 +18,9 @@
  *   wifi SSID PASS    save a Wi-Fi network (both hex-encoded) and join it
  *   tz TZ             set the time zone (POSIX TZ string)
  *   net               "@NET ..." Wi-Fi and clock status
+ *   radio ...         update the C5 radio's firmware: begin, data <offset> <length>
+ *                     <base64> (answers "@AT n" if out of step), end;
+ *                     radio version answers "@RADIO x.y.z"
  *   ping              "@PONG"
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -155,6 +158,85 @@ static void set_wifi(const char *args)
 	if (!ok) out("@ERR wifi\n", 10);
 }
 
+static int b64_value(char c)
+{
+	const char *p = strchr(b64, c);
+	return (c && p) ? (int)(p - b64) : -1;
+}
+
+/* Decode base64 in place; returns the byte count, or -1 */
+static int b64_decode(char *text)
+{
+	uint8 *out = (uint8 *)text;
+	int n = 0, bits = 0;
+	uint32 acc = 0;
+	for (const char *p = text; *p && *p != '='; p++) {
+		int v = b64_value(*p);
+		if (v < 0) return -1;
+		acc = (acc << 6) | (uint32)v;
+		bits += 6;
+		if (bits >= 8) {
+			bits -= 8;
+			out[n++] = (uint8)(acc >> bits);
+		}
+	}
+	return n;
+}
+
+/* "radio begin", "radio data <offset> <length> <base64>", "radio end",
+ * "radio version". The offset and length catch lost bytes and repeats: a
+ * chunk is written only if it starts where the last one ended and decodes
+ * to the stated length. The radio checks the whole image again at "end". */
+extern volatile bool emulator_paused;
+
+static void radio(char *args)
+{
+	static uint32 expected;
+	char reply[48];
+	bool ok = true;
+	if (strcmp(args, "begin") == 0) {
+		/* Pause the Mac: its memory traffic slows the screen's interrupt
+		 * enough that bytes from the USB link get dropped. */
+		emulator_paused = true;
+		ok = net_radio_update_begin();
+		expected = 0;
+	}
+	else if (strncmp(args, "data ", 5) == 0) {
+		unsigned long offset, length;
+		int used = 0;
+		if (sscanf(args + 5, "%lu %lu %n", &offset, &length, &used) < 2 || !used) ok = false;
+		else if (offset != expected) {
+			int n = snprintf(reply, sizeof(reply), "@AT %lu\n", (unsigned long)expected);
+			out(reply, n);
+			return;
+		} else {
+			char *text = args + 5 + used;
+			int n = b64_decode(text);
+			if (n != (int)length) ESP_LOGE("control", "radio chunk at %lu: %d bytes, expected %lu", offset, n, length);
+			ok = n == (int)length && net_radio_update_write((uint8_t *)text, (uint32_t)n);
+			if (ok) expected += (uint32)n;
+		}
+	}
+	else if (strcmp(args, "end") == 0) {
+		ok = net_radio_update_finish();
+		if (ok) {
+			out("@OK\n", 4);
+			vTaskDelay(pdMS_TO_TICKS(500));
+			esp_restart();	/* bring the link up again with the new radio firmware */
+		}
+	}
+	else if (strcmp(args, "version") == 0) {
+		int n = snprintf(reply, sizeof(reply), "@RADIO ");
+		n += net_radio_version(reply + n, sizeof(reply) - n);
+		reply[n++] = '\n';
+		out(reply, n);
+		return;
+	}
+	else ok = false;
+	if (ok) out("@OK\n", 4);
+	else out("@ERR radio\n", 11);
+}
+
 static void handle(char *line)
 {
 	int a, b;
@@ -187,6 +269,7 @@ static void handle(char *line)
 		ADBKeyUp(a);
 	}
 	else if (strncmp(line, "wifi ", 5) == 0) set_wifi(line + 5);
+	else if (strncmp(line, "radio ", 6) == 0) { radio(line + 6); return; }
 	else if (strncmp(line, "tz ", 3) == 0) net_set_timezone(line + 3);
 	else if (strcmp(line, "net") == 0) {
 		char s[160];
@@ -211,11 +294,11 @@ static void handle(char *line)
 
 static void control_task(void *arg)
 {
-	char line[96];
+	static char line[1500];	/* radio update lines carry 1368 base64 characters */
 	size_t len = 0;
 	for (;;) {
 		uint8 c;
-		if (uart_read_bytes(CONSOLE_UART, &c, 1, portMAX_DELAY) != 1) continue;
+		if (uart_read_bytes(CONSOLE_UART, &c, 1, portMAX_DELAY) != 1) continue;	/* 8 KB ring below */
 		if (c == '\r' || c == '\n') {
 			line[len] = 0;
 			if (len) handle(line);
@@ -229,7 +312,7 @@ static void control_task(void *arg)
 void control_init(void)
 {
 	out_lock = xSemaphoreCreateMutex();
-	uart_driver_install(CONSOLE_UART, 1024, 8192, 0, NULL, 0);
+	uart_driver_install(CONSOLE_UART, 8192, 8192, 0, NULL, 0);
 	uart_vfs_dev_use_driver(CONSOLE_UART);
-	xTaskCreatePinnedToCore(control_task, "control", 4096, NULL, 3, NULL, 0);
+	xTaskCreatePinnedToCore(control_task, "control", 4096, NULL, 6, NULL, 0);
 }

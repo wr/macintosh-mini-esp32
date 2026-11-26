@@ -92,8 +92,10 @@ void ClearInterruptFlag(uint32 flag) { __atomic_fetch_and(&InterruptFlags, ~flag
 /* Called by the interpreter every 65536 instructions. */
 static volatile uint32 instr_blocks;	/* 65536-instruction blocks run */
 static volatile uint32 best_block_cycles = 0xffffffff;	/* fastest block since the last report */
+volatile bool emulator_paused;	/* set while the radio is being updated */
 void cpu_do_check_ticks(void)
 {
+	while (emulator_paused) vTaskDelay(pdMS_TO_TICKS(50));
 	static uint32 last;
 	uint32 now = esp_cpu_get_cycle_count();
 	uint32 d = now - last;

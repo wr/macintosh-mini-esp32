@@ -23,11 +23,14 @@
 #include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "esp_hosted.h"
+#include "esp_hosted_ota.h"
 
 static const char *TAG = "net";
 #define NVS_NS "net"
 
 static bool started;
+static volatile bool updating_radio;	/* don't rejoin while the C5 is being updated */
 static volatile bool connected;
 static char ip_text[20];
 
@@ -50,6 +53,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 		esp_wifi_connect();
 	} else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
 		connected = false;
+		if (updating_radio) return;
 		ESP_LOGW(TAG, "Wi-Fi disconnected; retrying");
 		esp_wifi_connect();
 	} else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
@@ -180,4 +184,34 @@ int net_status(char *out, int size)
 	return snprintf(out, size, "@NET %s (link %s, rssi %d, channel %d, ap %02x%02x, ip " IPSTR ", dhcp %d), clock %s\n",
 	                started ? "not connected" : "no network saved", rssi ? "up" : "down", rssi, channel, ap.bssid[4], ap.bssid[5],
 	                IP2STR(&ip.ip), (int)dhcp, clock);
+}
+
+/* ------------------------------------------------------------ radio update */
+
+int net_radio_version(char *out, int size)
+{
+	esp_hosted_coprocessor_fwver_t v = {0};
+	if (esp_hosted_get_coprocessor_fwversion(&v) != 0) return snprintf(out, size, "unknown");
+	return snprintf(out, size, "%lu.%lu.%lu", (unsigned long)v.major1, (unsigned long)v.minor1, (unsigned long)v.patch1);
+}
+
+bool net_radio_update_begin(void)
+{
+	updating_radio = true;
+	if (started) esp_wifi_disconnect();
+	esp_err_t err = esp_hosted_slave_ota_begin();
+	if (err != ESP_OK) ESP_LOGE(TAG, "radio update: begin failed: %s", esp_err_to_name(err));
+	return err == ESP_OK;
+}
+
+bool net_radio_update_write(uint8_t *data, uint32_t len)
+{
+	esp_err_t err = esp_hosted_slave_ota_write(data, len);
+	if (err != ESP_OK) ESP_LOGE(TAG, "radio update: write of %lu bytes failed: %s", (unsigned long)len, esp_err_to_name(err));
+	return err == ESP_OK;
+}
+bool net_radio_update_finish(void)
+{
+	if (esp_hosted_slave_ota_end() != ESP_OK) return false;
+	return esp_hosted_slave_ota_activate() == ESP_OK;
 }
