@@ -314,6 +314,10 @@ extern "C" void app_main(void)
 
 	if (!load_rom()) return;
 
+	/* AppleTalk over Wi-Fi takes its address from the Wi-Fi one: give the
+	 * radio a few seconds to join before the Mac's network starts */
+	for (int i = 0; i < 100 && net_has_saved_network() && !net_connected(); i++) vTaskDelay(pdMS_TO_TICKS(100));
+
 	if (!InitAll(NULL)) {
 		ESP_LOGE(TAG, "Basilisk II init failed");
 		return;

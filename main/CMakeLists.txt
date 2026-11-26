@@ -30,7 +30,9 @@ set(OURS
     settings.c
     downloads.c
     update.c
-    usb_input.c)
+    usb_input.c
+    ether_esp32.cpp
+    slirp_port/stubs.c)
 
 set(CORE
     ${B2}/main.cpp ${B2}/prefs.cpp ${B2}/prefs_items.cpp ${B2}/rom_patches.cpp
@@ -38,23 +40,29 @@ set(CORE
     ${B2}/xpram.cpp ${B2}/timer.cpp ${B2}/adb.cpp ${B2}/serial.cpp ${B2}/ether.cpp
     ${B2}/sony.cpp ${B2}/disk.cpp ${B2}/cdrom.cpp ${B2}/scsi.cpp ${B2}/video.cpp
     ${B2}/audio.cpp ${B2}/user_strings.cpp
-    ${B2}/dummy/clip_dummy.cpp ${B2}/dummy/ether_dummy.cpp
+    ${B2}/dummy/clip_dummy.cpp
     ${B2}/dummy/scsi_dummy.cpp ${B2}/dummy/serial_dummy.cpp
     ${B2}/uae_cpu/basilisk_glue.cpp ${B2}/uae_cpu/memory.cpp ${B2}/uae_cpu/newcpu.cpp
     ${B2}/uae_cpu/readcpu.cpp ${B2}/uae_cpu/fpu/fpu_ieee.cpp
     ${GEN}/cpustbl.cpp ${GEN}/cpudefs.cpp ${GEN}/cpuemu.cpp)
 
+# Basilisk II's slirp: the Mac's TCP/IP, carried over the board's own sockets
+file(GLOB SLIRP ${B2}/slirp/*.c)
+# Both slirp and lwIP are BSD's TCP/IP underneath: rename slirp's copies of the names they share
+set(SLIRP_RENAMES "-Dip_input=slirp_ip_input;-Dicmp_input=slirp_icmp_input;-Dtcp_connect=slirp_tcp_connect;-Dtcp_init=slirp_tcp_init;-Dtcp_close=slirp_tcp_close;-Dtcp_input=slirp_tcp_input;-Dtcp_output=slirp_tcp_output;-Dudp_input=slirp_udp_input;-Dudp_init=slirp_udp_init")
+
 idf_component_register(
-    SRCS ${OURS} ${CORE}
-    INCLUDE_DIRS . ${B2}/include ${B2}/uae_cpu ${GEN}
+    SRCS ${OURS} ${CORE} ${SLIRP}
+    INCLUDE_DIRS . ${B2}/include ${B2}/uae_cpu ${GEN} ${B2}/slirp
     REQUIRES esp_lcd esp_driver_ledc esp_driver_gpio esp_driver_sdmmc esp_driver_uart esp_driver_i2s esp_driver_i2c
              sdmmc fatfs vfs esp_timer esp_mm
              esp_wifi esp_netif esp_event nvs_flash
              esp_http_server esp_http_client esp-tls mbedtls esp_rom
-             esp_https_ota app_update json usb)
+             esp_https_ota app_update json usb vfs)
 
 # Upstream code: quiet, fast, and no type-punning assumptions
 set_source_files_properties(${CORE} PROPERTIES COMPILE_OPTIONS "-w;-O2;-fno-strict-aliasing")
+set_source_files_properties(${SLIRP} PROPERTIES COMPILE_OPTIONS "-w;-O2;-fno-strict-aliasing;-I${CMAKE_CURRENT_LIST_DIR}/slirp_port;-I${B2}/slirp;${SLIRP_RENAMES}")
 set_source_files_properties(${B2}/uae_cpu/memory.cpp PROPERTIES COMPILE_OPTIONS
     "-w;-O2;-fno-strict-aliasing;-include;${CMAKE_CURRENT_LIST_DIR}/psram_tables.h")
 target_compile_definitions(${COMPONENT_LIB} PRIVATE FPU_IEEE=1 EMULATED_68K=1)
