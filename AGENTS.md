@@ -23,6 +23,14 @@ python3 tools/mac.py log 20             # 20 seconds of log without resetting th
 The serial link runs at 921600 baud. The board's USB-serial bridge resets the P4 when DTR and RTS
 change one at a time, so open the port the way `tools/mac.py` does, not with a plain terminal.
 
+## The C5 radio
+The board's ESP32-C5 runs Espressif's ESP-Hosted slave firmware; its major.minor version must match
+the host's `espressif/esp_hosted` in `main/idf_component.yml` (both 2.12 now). To rebuild and install
+it: copy `managed_components/espressif__esp_hosted` somewhere outside the repo, then in its `slave/`
+folder run `SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.esp32c5;sdkconfig.ci.sdio"
+idf.py set-target esp32c5 build`, and `python3 tools/mac.py radio slave/build/network_adapter.bin`
+(about two minutes; the Mac pauses while it runs).
+
 ## Layout
 ```
 main/main_esp32.cpp      start-up, Mac RAM and ROM, interrupts, 60 Hz tick, 68k task on core 1
