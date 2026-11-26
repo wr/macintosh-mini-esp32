@@ -21,6 +21,8 @@
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
 #include "ff.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "sd_pwr_ctrl_by_on_chip_ldo.h"
 #include "sdmmc_cmd.h"
 
@@ -74,13 +76,23 @@ static bool probe(void)
 static card_state_t mount(void)
 {
 	char drv[3] = {(char)('0' + pdrv), ':', 0};
-	FRESULT res = f_mount(fs, drv, 1);
-	if (res == FR_OK) {
-		ESP_LOGI(TAG, "card mounted: %s, %llu MB", card.cid.name, (unsigned long long)board_card_size_mb());
-		return CARD_OK;
+	FRESULT res = FR_NOT_READY;
+	for (int tries = 0; tries < 3; tries++) {
+		res = f_mount(fs, drv, 1);
+		if (res == FR_OK) {
+			ESP_LOGI(TAG, "card mounted: %s, %llu MB", card.cid.name, (unsigned long long)board_card_size_mb());
+			return CARD_OK;
+		}
+		if (res == FR_NO_FILESYSTEM) {
+			ESP_LOGW(TAG, "card has no FAT file system");
+			return CARD_UNUSABLE;	/* only this is worth offering to erase */
+		}
+		vTaskDelay(pdMS_TO_TICKS(200));
 	}
-	ESP_LOGW(TAG, "card has no FAT file system (%d)", res);
-	return CARD_UNUSABLE;
+	/* A read error on a good card: never offer to erase it; treat it as missing */
+	ESP_LOGE(TAG, "card won't read (%d)", res);
+	card_up = false;
+	return CARD_MISSING;
 }
 
 card_state_t board_card_init(void)

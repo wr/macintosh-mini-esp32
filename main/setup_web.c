@@ -108,6 +108,8 @@ static void page_start(page_t *b, const char *title, const char *head_extra)
 	b->cap = 8192;
 	b->len = 0;
 	b->p = heap_caps_malloc(b->cap, MALLOC_CAP_SPIRAM);
+	if (!b->p) b->p = malloc(b->cap = 2048);
+	if (!b->p) abort();	/* no memory at all: restart rather than serve nothing */
 	b->p[0] = 0;
 	put(b, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
 	       "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -167,9 +169,10 @@ static char *read_body(httpd_req_t *req, size_t max, size_t *len)
 	char *buf = heap_caps_malloc(req->content_len + 1, MALLOC_CAP_SPIRAM);
 	if (!buf) return NULL;
 	size_t got = 0;
+	int timeouts = 0;
 	while (got < req->content_len) {
 		int n = httpd_req_recv(req, buf + got, req->content_len - got);
-		if (n == HTTPD_SOCK_ERR_TIMEOUT) continue;
+		if (n == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 3) continue;	/* a stalled sender mustn't hold up every page */
 		if (n <= 0) {
 			free(buf);
 			return NULL;
@@ -211,7 +214,10 @@ static esp_err_t wifi_page(httpd_req_t *req, const char *error)
 	put_error(&b, error);
 	put(&b, "<form method=\"post\" action=\"/connect\"><label for=\"n\">Your Wi-Fi network</label><select id=\"n\" name=\"network\">");
 	for (int i = 0; i < network_count; i++) {
-		put(&b, "<option>");
+		/* value= too: browsers trim spaces from an option's text */
+		put(&b, "<option value=\"");
+		put_esc(&b, networks[i]);
+		put(&b, "\">");
 		put_esc(&b, networks[i]);
 		put(&b, "</option>");
 	}
@@ -431,8 +437,8 @@ static esp_err_t on_connect(httpd_req_t *req)
 	strlcpy(setup_state.join_ssid, ssid, sizeof(setup_state.join_ssid));
 	strlcpy(setup_state.join_pass, password, sizeof(setup_state.join_pass));
 	setup_state.join_error[0] = 0;
-	setup_state.joining = true;
 	net_try_network(setup_state.join_ssid, setup_state.join_pass);
+	setup_state.joining = true;	/* after the switch, so the old network can't count as joined */
 	return connecting_page(req);
 }
 
@@ -517,6 +523,9 @@ static esp_err_t on_settings(httpd_req_t *req)
 	}
 	free(body);
 	char why[120] = "";
+	bool known = !s.chime[0];
+	for (int i = 0; settings_chimes[i].name && !known; i++) known = strcmp(settings_chimes[i].file, s.chime) == 0;
+	if (!known) s.chime[0] = 0;
 	if (s.chime[0] && !settings_fetch_chime(s.chime, why, sizeof(why))) ESP_LOGW(TAG, "chime: %s", why);
 	settings_save(&s);
 	if (setup_state.active) {
@@ -546,7 +555,7 @@ void setup_web_start(void)
 	static httpd_handle_t server;
 	if (server) return;
 	httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-	cfg.stack_size = 12288;
+	cfg.stack_size = 16384;	/* handlers make HTTPS requests (ROM links, chimes) */
 	cfg.uri_match_fn = httpd_uri_match_wildcard;
 	cfg.max_uri_handlers = 12;
 	cfg.lru_purge_enable = true;

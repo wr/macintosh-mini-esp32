@@ -32,6 +32,7 @@
 #include "esp_cpu.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -184,6 +185,8 @@ static void on_button(controls_action action)
 	if (mac_started) {
 		SaveXPRAM();
 		SysFlushAll();
+		/* The owner used the Mac and chose to stop: this version works */
+		if (esp_timer_get_time() > 120 * 1000000LL) update_keep_running_version();
 	}
 	if (action == CONTROLS_SHUT_DOWN) board_controls_sleep();
 	if (action == CONTROLS_SETUP) setup_request_next_start();

@@ -70,7 +70,8 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 	} else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
 		wifi_event_sta_disconnected_t *e = (wifi_event_sta_disconnected_t *)data;
 		connected = false;
-		last_reason = e->reason;
+		/* "Left" is our own disconnect when switching networks, not a failure */
+		if (e->reason != WIFI_REASON_ASSOC_LEAVE) last_reason = e->reason;
 		if (updating_radio || !have_network) return;
 		ESP_LOGW(TAG, "Wi-Fi disconnected (reason %d); retrying", e->reason);
 		/* While the hotspot is up, every retry knocks phones off it; pause between tries. */
@@ -99,19 +100,23 @@ static bool load_credentials(wifi_config_t *cfg)
 {
 	nvs_handle_t h;
 	if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return false;
-	size_t ssid_len = sizeof(cfg->sta.ssid), pass_len = sizeof(cfg->sta.password);
-	bool ok = nvs_get_str(h, "ssid", (char *)cfg->sta.ssid, &ssid_len) == ESP_OK;
-	if (ok && nvs_get_str(h, "pass", (char *)cfg->sta.password, &pass_len) != ESP_OK)
-		cfg->sta.password[0] = 0;
+	/* A 32-character name or 64-character password fills the config fields
+	 * with no room for the end marker NVS writes, so read into larger buffers */
+	char ssid[33] = "", pass[65] = "";
+	size_t ssid_len = sizeof(ssid), pass_len = sizeof(pass);
+	bool ok = nvs_get_str(h, "ssid", ssid, &ssid_len) == ESP_OK;
+	if (ok && nvs_get_str(h, "pass", pass, &pass_len) != ESP_OK) pass[0] = 0;
 	nvs_close(h);
-	return ok && cfg->sta.ssid[0];
+	memcpy(cfg->sta.ssid, ssid, strnlen(ssid, sizeof(cfg->sta.ssid)));
+	memcpy(cfg->sta.password, pass, strnlen(pass, sizeof(cfg->sta.password)));
+	return ok && ssid[0];
 }
 
 static void join(const char *ssid, const char *pass)
 {
 	wifi_config_t cfg = {0};
-	strlcpy((char *)cfg.sta.ssid, ssid, sizeof(cfg.sta.ssid));
-	strlcpy((char *)cfg.sta.password, pass, sizeof(cfg.sta.password));
+	memcpy(cfg.sta.ssid, ssid, strnlen(ssid, sizeof(cfg.sta.ssid)));	/* 32 characters fill it: no end marker */
+	memcpy(cfg.sta.password, pass, strnlen(pass, sizeof(cfg.sta.password)));
 	cfg.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
 	cfg.sta.pmf_cfg.capable = true;
 	have_network = false;	/* the disconnect below mustn't rejoin the old network */
@@ -127,7 +132,15 @@ static void join(const char *ssid, const char *pass)
 static void net_task(void *arg)
 {
 	esp_netif_create_default_wifi_sta();
-	esp_netif_create_default_wifi_ap();
+	esp_netif_t *ap = esp_netif_create_default_wifi_ap();
+	/* Hand phones on the hotspot the Mini itself as their name server, so
+	 * every lookup lands on the setup page */
+	uint8_t offer = 1;
+	esp_netif_dhcps_stop(ap);
+	esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer, sizeof(offer));
+	esp_netif_dns_info_t dns = {.ip.type = ESP_IPADDR_TYPE_V4, .ip.u_addr.ip4.addr = ESP_IP4TOADDR(192, 168, 4, 1)};
+	esp_netif_set_dns_info(ap, ESP_NETIF_DNS_MAIN, &dns);
+	esp_netif_dhcps_start(ap);
 	wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
 	if (esp_wifi_init(&init) != ESP_OK) {
 		ESP_LOGE(TAG, "the C5 radio didn't answer");
@@ -195,6 +208,20 @@ bool net_saved_network(char *ssid, size_t size)
 }
 
 bool net_connected(void) { return connected; }
+
+bool net_connected_to(const char *ssid)
+{
+	wifi_ap_record_t ap;
+	return connected && esp_wifi_sta_get_ap_info(&ap) == ESP_OK &&
+	       strncmp((const char *)ap.ssid, ssid, sizeof(ap.ssid)) == 0;
+}
+
+void net_stop_joining(void)
+{
+	have_network = false;
+	esp_timer_stop(retry_timer);
+	esp_wifi_disconnect();
+}
 const char *net_ip(void) { return connected ? ip_text : NULL; }
 int net_join_failure(void) { return last_reason; }
 
@@ -291,6 +318,7 @@ int net_scan(char names[][33], int max)
 	if (esp_wifi_scan_start(&sc, true) == ESP_OK) {
 		uint16_t count = 30;
 		wifi_ap_record_t *recs = calloc(count, sizeof(*recs));
+		if (!recs) esp_wifi_clear_ap_list();
 		if (recs && esp_wifi_scan_get_ap_records(&count, recs) == ESP_OK) {
 			/* strongest first, no duplicates, no hidden networks, not our own hotspot */
 			char own[33];

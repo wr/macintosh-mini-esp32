@@ -79,7 +79,7 @@ bool download_to_memory(const char *url, size_t max, uint8_t **out, size_t *len,
 	int64_t length = 0;
 	esp_http_client_handle_t c = open_url(url, &length, why, why_size);
 	if (!c) return false;
-	size_t cap = length > 0 ? (size_t)length : 1024 * 1024;
+	size_t cap = length > 0 ? (size_t)length : (max < 1024 * 1024 ? max : 1024 * 1024);
 	if (cap > max) {
 		SAY("That file is too big.");
 		esp_http_client_cleanup(c);
@@ -159,6 +159,9 @@ bool download_disk_to(const char *final, char *why, size_t why_size)
 {
 	why[0] = 0;
 	disk_progress = -1;
+	char part[160];
+	snprintf(part, sizeof(part), "%s.part", final);
+	unlink(part);	/* a download cut short before (power, restart) mustn't fill the card */
 	uint64_t free_mb = board_card_free_mb();
 	if (free_mb < DISK_MB + 64) {
 		SAY("The card is full: Mac OS 8.1 needs %d MB and there's %llu MB free.", DISK_MB + 64, (unsigned long long)free_mb);
@@ -168,8 +171,6 @@ bool download_disk_to(const char *final, char *why, size_t why_size)
 	esp_http_client_handle_t c = open_url(DISK_URL, &length, why, why_size);
 	if (!c) return false;
 
-	char part[160];
-	snprintf(part, sizeof(part), "%s.part", final);
 	FILE *f = fopen(part, "wb");
 	uint8_t *in = malloc(16384);
 	uint8_t *dict = heap_caps_malloc(TINFL_LZ_DICT_SIZE, MALLOC_CAP_INTERNAL);
@@ -316,14 +317,14 @@ bool rom_extract(const uint8_t *data, size_t len, const uint8_t **rom, size_t *r
 	for (int want = 2; want >= 0; want--) {
 		const size_t size_for[3] = {512 * 1024, 1024 * 1024, 4 * 1024 * 1024};
 		size_t p = cd;
-		for (uint32_t e = 0; e < entries && p + 46 <= len && le32(data + p) == 0x02014b50; e++) {
+		for (uint32_t e = 0; e < entries && (uint64_t)p + 46 <= len && le32(data + p) == 0x02014b50; e++) {
 			uint16_t method = le16(data + p + 10);
 			uint32_t csize = le32(data + p + 20), usize = le32(data + p + 24), lho = le32(data + p + 42);
 			size_t next = p + 46 + le16(data + p + 28) + le16(data + p + 30) + le16(data + p + 32);
 			p = next;
-			if (usize != size_for[want] || lho + 30 > len) continue;
-			size_t start = lho + 30 + le16(data + lho + 26) + le16(data + lho + 28);
-			if (start + csize > len) continue;
+			if (usize != size_for[want] || (uint64_t)lho + 30 > len) continue;
+			uint64_t start = (uint64_t)lho + 30 + le16(data + lho + 26) + le16(data + lho + 28);
+			if (start + csize > len) continue;	/* 64-bit: a crafted zip can't wrap past the end */
 			uint8_t *out = heap_caps_malloc(usize, MALLOC_CAP_SPIRAM);
 			if (!out) { SAY("The Mini ran out of memory."); return false; }
 			size_t n = 0;

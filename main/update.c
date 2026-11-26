@@ -5,7 +5,8 @@
  * release. If it's newer, the firmware downloads into the app slot that
  * isn't running and becomes the one to start next time, so an update never
  * interrupts the Mac: it takes effect at the next start. A new version has
- * to keep the Mac running for a minute to be kept; if it crashes before
+ * to keep the Mac running for three minutes, or be shut down or restarted
+ * by its owner after the Mac has started, to be kept; if it crashes before
  * that, the Mini goes back to the version before.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -33,6 +34,8 @@ static const char *TAG = "update";
 #define ASSET "macintosh-mini-esp32.bin"
 
 char update_status[96];
+
+#define KEEP_AFTER_MS (180 * 1000)
 
 static void parse_version(const char *v, int out[3])
 {
@@ -100,17 +103,23 @@ static void check(void)
 
 static void update_task(void *arg)
 {
-	/* Keep a new version once it has run the Mac for a minute */
-	vTaskDelay(pdMS_TO_TICKS(60000));
+	/* Keep a new version once it has run the Mac well past start-up (about
+	 * a minute and a half to the desktop) */
+	vTaskDelay(pdMS_TO_TICKS(KEEP_AFTER_MS));
+	update_keep_running_version();
+	for (int tries = 0; tries < 10 && !net_connected(); tries++) vTaskDelay(pdMS_TO_TICKS(30000));
+	if (net_connected()) check();
+	vTaskDelete(NULL);
+}
+
+void update_keep_running_version(void)
+{
 	esp_ota_img_states_t state;
 	if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
 	    state == ESP_OTA_IMG_PENDING_VERIFY) {
 		esp_ota_mark_app_valid_cancel_rollback();
 		ESP_LOGI(TAG, "version %s kept", esp_app_get_description()->version);
 	}
-	for (int tries = 0; tries < 10 && !net_connected(); tries++) vTaskDelay(pdMS_TO_TICKS(30000));
-	if (net_connected()) check();
-	vTaskDelete(NULL);
 }
 
 void update_start(void)

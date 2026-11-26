@@ -310,7 +310,7 @@ void setup_run(bool forced)
 		if (setup_state.joining) {
 			if (!join_started) join_started = esp_timer_get_time();
 			int reason = net_join_failure();
-			if (net_connected()) {
+			if (net_connected_to(setup_state.join_ssid)) {
 				net_save_network(setup_state.join_ssid, setup_state.join_pass);
 				setup_state.joining = false;
 				setup_state.joined = true;
@@ -326,7 +326,10 @@ void setup_run(bool forced)
 				         : "The Mini couldn't reach that network.");
 				setup_state.joining = false;
 				join_started = 0;
-				net_rejoin_saved();	/* back to the old network, if there was one */
+				/* Back to the old network, if there was one; else stop trying, or
+				 * every retry knocks the phone off the hotspot */
+				if (net_has_saved_network()) net_rejoin_saved();
+				else net_stop_joining();
 			}
 		}
 		/* Let the phone show "Connecting…" before the hotspot goes */
