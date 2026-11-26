@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+
+  (lib (name "p4-interposer") (type "KiCad") (uri "${KIPRJMOD}/p4-interposer.kicad_sym") (options "") (descr "")))
