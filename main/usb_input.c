@@ -17,6 +17,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "usb/hid_host.h"
 #include "usb/hid_usage_keyboard.h"
@@ -69,20 +70,23 @@ static const uint8_t modifier_to_mac[4] = {0x36, 0x38, 0x3a, 0x37};
 #define MAC_CAPS_LOCK 0x39
 
 static int mouse_x = SCREEN_W / 2, mouse_y = SCREEN_H / 2;
-static uint8_t mouse_buttons;
 static uint8_t last_keys[6], last_mods;
 static bool caps_locked;
 
 #define MIN_CLICK_US 80000
 static esp_timer_handle_t release_timer;
+static SemaphoreHandle_t click_lock;	/* the HID task and the release timer both touch these */
 static int64_t pressed_at;
-static volatile bool mac_button_down;
+static bool mac_button_down, usb_button_down;
 
 static void release(void *arg)
 {
-	if (!mac_button_down || (mouse_buttons & 7)) return;	/* pressed again meanwhile */
-	mac_button_down = false;
-	ADBMouseUp(0);
+	xSemaphoreTake(click_lock, portMAX_DELAY);
+	if (mac_button_down && !usb_button_down) {	/* not pressed again meanwhile */
+		mac_button_down = false;
+		ADBMouseUp(0);
+	}
+	xSemaphoreGive(click_lock);
 }
 
 static void mouse_report(const uint8_t *d, size_t n)
@@ -101,19 +105,22 @@ static void mouse_report(const uint8_t *d, size_t n)
 	/* Any button is the Mac's one button. The Mac checks it about 60 times a
 	 * second, and a click that's over between two checks is lost: hold every
 	 * press for at least MIN_CLICK_US, releasing it late if need be. */
-	bool down = d[0] & 7, was = mouse_buttons & 7;
+	bool down = d[0] & 7;
+	xSemaphoreTake(click_lock, portMAX_DELAY);
+	bool was = usb_button_down;
+	usb_button_down = down;
 	if (down && !was) {
 		esp_timer_stop(release_timer);
 		if (!mac_button_down) ADBMouseDown(0);
 		mac_button_down = true;
 		pressed_at = esp_timer_get_time();
 	}
+	xSemaphoreGive(click_lock);
 	if (!down && was) {
 		int64_t held = esp_timer_get_time() - pressed_at;
 		if (held >= MIN_CLICK_US) release(NULL);
 		else esp_timer_start_once(release_timer, MIN_CLICK_US - held);
 	}
-	mouse_buttons = d[0];
 }
 
 static bool contains(const uint8_t *keys, uint8_t k)
@@ -222,6 +229,7 @@ static void usb_task(void *arg)
 void usb_input_init(void)
 {
 	connected = xQueueCreate(4, sizeof(hid_host_device_handle_t));
+	click_lock = xSemaphoreCreateMutex();
 	const esp_timer_create_args_t t = {.callback = release, .name = "click"};
 	esp_timer_create(&t, &release_timer);
 	xTaskCreatePinnedToCore(usb_task, "usb", 4096, xTaskGetCurrentTaskHandle(), 5, NULL, 0);
