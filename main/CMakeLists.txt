@@ -29,7 +29,8 @@ set(OURS
     setup_screen.c
     settings.c
     downloads.c
-    update.c)
+    update.c
+    usb_input.c)
 
 set(CORE
     ${B2}/main.cpp ${B2}/prefs.cpp ${B2}/prefs_items.cpp ${B2}/rom_patches.cpp
@@ -50,7 +51,7 @@ idf_component_register(
              sdmmc fatfs vfs esp_timer esp_mm
              esp_wifi esp_netif esp_event nvs_flash
              esp_http_server esp_http_client esp-tls mbedtls esp_rom
-             esp_https_ota app_update json)
+             esp_https_ota app_update json usb)
 
 # Upstream code: quiet, fast, and no type-punning assumptions
 set_source_files_properties(${CORE} PROPERTIES COMPILE_OPTIONS "-w;-O2;-fno-strict-aliasing")
