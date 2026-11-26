@@ -10,7 +10,9 @@ screen. Sister project of github.com/wr/macintosh-mini (the Raspberry Pi build).
   the same commit as the Pi build's `MACEMU_COMMIT`). Never edit files there. Everything specific to
   the ESP32 goes in `main/`.
 - Never commit Apple files: ROMs, disk images, chimes. They live on the memory card.
-- Licence: GPL-2.0-or-later, every new file starts with an SPDX line.
+- Licence: GPL-2.0-or-later, every new file starts with an SPDX line. Hardware in `hardware/` is
+  CERN-OHL-S-2.0 instead, with a `LICENSE` in each board's folder, since KiCad files can't carry an
+  SPDX line.
 
 ## Commands
 ```sh
@@ -43,6 +45,7 @@ main/board_*.c           the NANO's screen port, card slot, codec, dial and butt
 main/net.c               Wi-Fi through the C5, clock, C5 firmware update
 tools/gen_cpu.sh         builds upstream's 68k code generators for the build machine
 docs/wiring.md           screen wiring
+hardware/p4-interposer/  plug-in board: screen, P4 board, clock cable, 5 V boost (KiCad 10)
 ```
 
 ## How it fits
