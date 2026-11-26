@@ -200,6 +200,7 @@ def main():
     sub.add_parser("type").add_argument("text")
     sub.add_parser("cmd").add_argument("letter")
     sub.add_parser("chime")
+    sub.add_parser("pintest").add_argument("seconds", type=float, help="watch the dial and button pins this long")
     sub.add_parser("press").add_argument("code", type=int, help="1 = right button (shut down), 2 = left (restart)")
     sub.add_parser("wifi").add_argument("ssid", nargs="?")
     sub.add_parser("tz").add_argument("tz")
@@ -222,6 +223,18 @@ def main():
         if not command(port, line.rstrip()):
             sys.exit("The board didn't save the network.")
         print("Saved. The board is joining %s." % a.ssid)
+    elif a.cmd == "pintest":
+        port.write(b"pintest on\n")
+        end = time.time() + a.seconds
+        buf = b""
+        while time.time() < end:
+            buf += port.read(256)
+            while b"\n" in buf:
+                l, buf = buf.split(b"\n", 1)
+                if l.startswith(b"@PIN"):
+                    print(time.strftime("%H:%M:%S"), l[1:].decode(errors="replace"), flush=True)
+        port.write(b"pintest off\n")
+        time.sleep(0.3)
     elif a.cmd == "radio":
         radio(port, a.bin)
     elif a.cmd == "net":

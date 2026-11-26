@@ -16,6 +16,7 @@
  *   cmd X             press Command-X
  *   chime             play chime.wav from the card
  *   press 1|2         act as if SW1 (shut down) or SW2 (restart) was pressed
+ *   pintest on|off    log "@PIN ..." when the dial or button pins change, instead of acting
  *   panel             "@PANEL n pixels differ": panel image vs the Mac's screen
  *   wifi SSID PASS    save a Wi-Fi network (both hex-encoded) and join it
  *   tz TZ             set the time zone (POSIX TZ string)
@@ -299,6 +300,8 @@ static void handle(char *line)
 		board_controls_press(a);
 		return;
 	}
+	else if (strcmp(line, "pintest on") == 0) board_controls_pin_test(true);
+	else if (strcmp(line, "pintest off") == 0) board_controls_pin_test(false);
 	else if (strcmp(line, "chime") == 0) audio_play_chime(BOARD_CARD_DIR "/chime.wav");
 	else if (strcmp(line, "ping") == 0) out("@PONG\n", 6);
 	else return;

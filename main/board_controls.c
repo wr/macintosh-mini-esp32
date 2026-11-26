@@ -19,6 +19,7 @@
 #include "board_controls.h"
 
 #include <math.h>
+#include <stdio.h>
 
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -45,6 +46,7 @@ static const char *TAG = "controls";
 #define MIN_DUTY 0.02f	/* lowest visible level; 0 is fully dark */
 
 #define DEBOUNCE_MS 30
+#define START_GRACE_MS 3000	/* ignore the buttons this long after start-up or waking */
 
 static const int8_t transition[16] = {
 	0, -1, 1, 0,
@@ -55,6 +57,7 @@ static const int8_t transition[16] = {
 
 static volatile int dial_level = 100;	/* 0-100 */
 static controls_action_fn on_action;
+static volatile bool pin_test;	/* report pin changes instead of acting on them */
 
 static void apply_backlight(float level)
 {
@@ -68,13 +71,32 @@ static void controls_task(void *arg)
 	int accum = 0, last_dir = 0;
 	int64_t last_count_ms = 0;
 	float shown = (float)dial_level;
-	int sw_stable[2] = {1, 1}, sw_since[2] = {0, 0};
 	const int sw_pins[2] = {PIN_SW1, PIN_SW2};
+	/* Start from the buttons' current state, only count a press once a button
+	 * has been seen up, and not in the first few seconds: the press that woke
+	 * or restarted the board is often still held, or bouncing, then. */
+	int sw_stable[2] = {gpio_get_level(PIN_SW1), gpio_get_level(PIN_SW2)}, sw_since[2] = {0, 0};
+	bool sw_armed[2] = {sw_stable[0] == 1, sw_stable[1] == 1};
 	apply_backlight(shown);
 
+	int last_raw[4] = {-1, -1, -1, -1};
+	const int test_pins[4] = {PIN_DIAL_A, PIN_DIAL_B, PIN_SW1, PIN_SW2};
+	const char *test_names[4] = {"Dial A", "Dial B", "SW1", "SW2"};
 	for (;;) {
 		vTaskDelay(1);
 		int64_t now = esp_timer_get_time() / 1000;
+
+		if (pin_test) {
+			for (int i = 0; i < 4; i++) {
+				int v = gpio_get_level(test_pins[i]);
+				if (v != last_raw[i]) {
+					if (last_raw[i] >= 0)
+						printf("@PIN %s (GPIO %d) %s\n", test_names[i], test_pins[i], v ? "released" : "to ground");
+					last_raw[i] = v;
+				}
+			}
+			continue;
+		}
 
 		/* dial */
 		int s = (gpio_get_level(PIN_DIAL_A) << 1) | gpio_get_level(PIN_DIAL_B);
@@ -106,7 +128,9 @@ static void controls_task(void *arg)
 				if (++sw_since[i] >= DEBOUNCE_MS) {
 					sw_stable[i] = v;
 					sw_since[i] = 0;
-					if (v == 0 && on_action) on_action(i == 0 ? CONTROLS_SHUT_DOWN : CONTROLS_RESTART);
+					if (v == 1) sw_armed[i] = true;
+					else if (sw_armed[i] && now >= START_GRACE_MS && on_action)
+						on_action(i == 0 ? CONTROLS_SHUT_DOWN : CONTROLS_RESTART);
 				}
 			} else {
 				sw_since[i] = 0;
@@ -144,4 +168,13 @@ void board_controls_sleep(void)
 void board_controls_press(int button)
 {
 	if (on_action) on_action(button == 1 ? CONTROLS_SHUT_DOWN : CONTROLS_RESTART);
+}
+
+/* For the USB "pintest on|off" command */
+void board_controls_pin_test(bool on)
+{
+	pin_test = on;
+	printf("@PINTEST %s: GPIO 20 %s, 21 %s, 6 %s, 36 %s\n", on ? "on" : "off",
+	       gpio_get_level(PIN_DIAL_A) ? "high" : "LOW", gpio_get_level(PIN_DIAL_B) ? "high" : "LOW",
+	       gpio_get_level(PIN_SW1) ? "high" : "LOW", gpio_get_level(PIN_SW2) ? "high" : "LOW");
 }
