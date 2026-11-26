@@ -11,6 +11,7 @@
 #include "downloads.h"
 #include "board.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +22,8 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "mbedtls/sha256.h"
 #include "miniz.h"
 
@@ -150,6 +153,31 @@ bool download_to_file(const char *url, const char *path, char *why, size_t why_s
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint16_t le16(const uint8_t *p) { return p[0] | p[1] << 8; }
 
+/* Write one block at `*written`. Now and then a card takes longer than the
+ * driver waits and the write fails; the open file is then unusable, so reopen
+ * it and write the block again, up to three times. */
+static bool write_block(FILE **f, const char *path, const uint8_t *buf, size_t n, uint64_t *written)
+{
+	for (int tries = 0; tries < 4; tries++) {
+		if (*f && fwrite(buf, 1, n, *f) == n) {
+			*written += n;
+			return true;
+		}
+		ESP_LOGW(TAG, "card write failed at %llu KB (errno %d); retrying", (unsigned long long)(*written / 1024), errno);
+		if (*f) fclose(*f);
+		vTaskDelay(pdMS_TO_TICKS(200));
+		*f = fopen(path, "r+b");
+		if (*f) {
+			setvbuf(*f, NULL, _IONBF, 0);
+			if (fseek(*f, (long)*written, SEEK_SET) != 0) {
+				fclose(*f);
+				*f = NULL;
+			}
+		}
+	}
+	return false;
+}
+
 bool download_disk(char *why, size_t why_size)
 {
 	return download_disk_to(BOARD_CARD_DIR "/" DISK_NAME ".hda", why, why_size);
@@ -180,7 +208,22 @@ bool download_disk_to(const char *final, char *why, size_t why_size)
 	mbedtls_sha256_starts(&sha, 0);
 	bool ok = f && in && dict && inf;
 	if (!ok) SAY("The Mini couldn't write to its card.");
-	if (f) setvbuf(f, NULL, _IOFBF, 32768);
+	/* Card writes go fastest unbuffered, in big pieces, from on-chip memory the
+	 * card's DMA can read directly: 8.6 MB/s against 2.6 MB/s through a stdio
+	 * buffer in PSRAM. The unpacked data collects in wbuf until it's full. */
+	size_t wbuf_size = 32 * 1024;	/* more starves HTTPS and the radio of DMA memory */
+	uint8_t *wbuf = NULL;
+	while (!wbuf && wbuf_size >= 8192) {	/* as big as on-chip memory allows */
+		/* Cache-line aligned, or the card driver makes its own DMA copy of every write */
+		wbuf = heap_caps_aligned_alloc(64, wbuf_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+		if (!wbuf) wbuf_size /= 2;
+	}
+	size_t wfill = 0;
+	uint64_t written = 0;	/* bytes safely on the card */
+	const char *final_part_for_retry = part;
+	if (ok && !wbuf) SAY("The Mini ran out of memory.");
+	ok = ok && wbuf;
+	if (f) setvbuf(f, NULL, _IONBF, 0);
 	tinfl_init(inf);
 
 	/* Local file header first: 30 bytes, the name, the extra field, then deflate data */
@@ -228,9 +271,18 @@ bool download_disk_to(const char *final, char *why, size_t why_size)
 			st = tinfl_decompress(inf, in + pos, &in_bytes, dict, dict + dict_ofs, &out_bytes,
 			                                   comp_left > in_bytes ? TINFL_FLAG_HAS_MORE_INPUT : 0);
 			pos += in_bytes, comp_left -= in_bytes;
-			if (out_bytes && fwrite(dict + dict_ofs, 1, out_bytes, f) != out_bytes) {
-				ok = false;
-				SAY("The Mini couldn't write to its card. Is it full?");
+			for (size_t copied = 0; ok && copied < out_bytes;) {
+				size_t take = out_bytes - copied;
+				if (take > wbuf_size - wfill) take = wbuf_size - wfill;
+				memcpy(wbuf + wfill, dict + dict_ofs + copied, take);
+				wfill += take, copied += take;
+				if (wfill == wbuf_size) {
+					if (!write_block(&f, final_part_for_retry, wbuf, wfill, &written)) {
+						ok = false;
+						SAY("The Mini couldn't write to its card. Is it full?");
+					}
+					wfill = 0;
+				}
 			}
 			out_total += out_bytes;
 			dict_ofs = (dict_ofs + out_bytes) & (TINFL_LZ_DICT_SIZE - 1);
@@ -240,6 +292,8 @@ bool download_disk_to(const char *final, char *why, size_t why_size)
 		}
 	}
 	esp_http_client_cleanup(c);
+	if (ok && wfill && !write_block(&f, final_part_for_retry, wbuf, wfill, &written)) { ok = false; SAY("The Mini couldn't write to its card. Is it full?"); }
+	heap_caps_free(wbuf);
 	if (f && fclose(f) != 0 && ok) { ok = false; SAY("The Mini couldn't write to its card."); }
 	uint8_t digest[32];
 	mbedtls_sha256_finish(&sha, digest);

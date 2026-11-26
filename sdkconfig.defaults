@@ -65,3 +65,14 @@ CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y
 
 # Updates: two app slots, and go back to the old one if a new one fails
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# Downloads: a 6 KB TCP window allowed only ~22 KB/s from the Internet Archive
+# (a long round trip). 64 KB was faster still but starved card writes of on-chip
+# DMA memory; 32 KB is the compromise.
+CONFIG_LWIP_TCP_WND_DEFAULT=32768
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768
+# Encrypt in software: the AES hardware needs on-chip DMA memory that runs out
+# while a download keeps a full TCP window in flight
+CONFIG_MBEDTLS_HARDWARE_AES=n

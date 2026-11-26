@@ -39,6 +39,9 @@
 #include "board.h"
 #include "net.h"
 #include "board_controls.h"
+#include "downloads.h"
+#include <unistd.h>
+#include "esp_timer.h"
 
 #include "driver/gpio.h"
 #include "driver/uart.h"
