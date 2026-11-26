@@ -13,7 +13,7 @@ It's the ESP32 counterpart of the Pi build's [GPIO interposer](https://github.co
 
 ## Connections
 
-The display uses the same signals and GPIOs as [docs/wiring.md](../../docs/wiring.md), so the firmware needs no changes. J4 takes the P4 board's left header (P1, seen parts up with USB-C at the top) and J1 its right header (P2).
+The screen gets both sync lines and 10-bit colour, on the same GPIOs the firmware drives: VSYNC on GPIO 2, HSYNC on GPIO 26, pixel clock 47, data enable 48, backlight 46, red 3–5 on GPIO 27, 32, 33, green 2–5 on GPIO 22–25 and blue 3–5 on GPIO 3–5. The screen's other colour bits are tied to ground. J4 takes the P4 board's left header (P1, seen parts up with USB-C at the top) and J1 its right header (P2).
 
 | J2 pin | Silk | Goes to |
 | --- | --- | --- |

@@ -3657,14 +3657,6 @@
 		(uuid "4bd4ff7e-797d-4207-aadf-3f33b1a73539")
 	)
 	(no_connect
-		(at 71.12 154.94)
-		(uuid "575a17cf-34f4-4bb3-962c-aa9f58e5f570")
-	)
-	(no_connect
-		(at 71.12 157.48)
-		(uuid "8db82ddc-8983-4931-bdac-ad8aa03a31d0")
-	)
-	(no_connect
 		(at 71.12 167.64)
 		(uuid "bd6caf31-999c-4d68-922b-9d5b78c3eb1d")
 	)
@@ -4064,26 +4056,6 @@
 		)
 		(uuid "40e49040-6ddf-4cf7-abd4-392faf259797")
 	)
-	(label "B2"
-		(at 71.12 190.5 180)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right bottom)
-		)
-		(uuid "ccb7f598-2346-4852-a841-c16deb449c4b")
-	)
-	(label "B2"
-		(at 299.72 170.18 180)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right bottom)
-		)
-		(uuid "2ebcea4f-f452-49ca-8012-fe1b5a4c767a")
-	)
 	(label "B3"
 		(at 83.82 182.88 0)
 		(effects
@@ -4224,26 +4196,6 @@
 		)
 		(uuid "ea739228-f4fc-4882-b070-28bc3dbb1fa2")
 	)
-	(label "R2"
-		(at 71.12 170.18 180)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right bottom)
-		)
-		(uuid "372b31cd-35b4-477d-84ea-f79934ae3b80")
-	)
-	(label "R2"
-		(at 185.42 182.88 180)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right bottom)
-		)
-		(uuid "9774f70f-cacc-4c5d-817e-d32e792e2dc6")
-	)
 	(label "R3"
 		(at 83.82 170.18 0)
 		(effects
@@ -4363,6 +4315,46 @@
 			(justify right bottom)
 		)
 		(uuid "e0ebdccb-7fb7-4efa-8bce-85805d881b44")
+	)
+	(label "VSYNC"
+		(at 71.12 154.94 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "b4ab0907-64a1-4381-9872-77355cc02035")
+	)
+	(label "VSYNC"
+		(at 299.72 170.18 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "067f5eeb-4e93-4606-aa76-73a32f09fe3b")
+	)
+	(label "HSYNC"
+		(at 71.12 157.48 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "6880999c-da67-4c88-950c-35715677536b")
+	)
+	(label "HSYNC"
+		(at 185.42 182.88 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "ac4fdbde-d92a-4b23-a8e2-cd1035667d0f")
 	)
 	(symbol
 		(lib_id "p4-interposer:TPS61023DRL")
@@ -8311,6 +8303,128 @@
 			(project "p4-interposer"
 				(path "/1e0e6f98-9686-4c3c-81ab-b60b1f40db57"
 					(reference "#PWR050")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:GND")
+		(at 71.12 190.5 270)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "45e44a86-40c7-449e-84cd-73de64225119")
+		(property "Reference" "#PWR009"
+			(at 64.77 190.5 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "GND"
+			(at 67.31 190.5 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 71.12 190.5 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 71.12 190.5 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Power symbol creates a global label with name \"GND\" , ground"
+			(at 71.12 190.5 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(instances
+			(project "p4-interposer"
+				(path "/1e0e6f98-9686-4c3c-81ab-b60b1f40db57"
+					(reference "#PWR009")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:GND")
+		(at 71.12 170.18 270)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "a9678d9e-dca1-4cc0-aab8-3435c9001f45")
+		(property "Reference" "#PWR012"
+			(at 64.77 170.18 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "GND"
+			(at 67.31 170.18 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 71.12 170.18 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 71.12 170.18 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Power symbol creates a global label with name \"GND\" , ground"
+			(at 71.12 170.18 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(instances
+			(project "p4-interposer"
+				(path "/1e0e6f98-9686-4c3c-81ab-b60b1f40db57"
+					(reference "#PWR012")
 					(unit 1)
 				)
 			)
