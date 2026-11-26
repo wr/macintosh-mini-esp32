@@ -21,6 +21,7 @@ set(OURS
     audio_esp32.cpp
     board_audio.c
     net.c
+    board_controls.c
     board_card.c
     board_lcd.c)
 

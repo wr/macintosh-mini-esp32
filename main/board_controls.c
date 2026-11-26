@@ -1,0 +1,147 @@
+/*
+ * board_controls.c - the Maclock's brightness dial and two buttons
+ *
+ * Same behaviour as the Pi build (macintosh-mini maclock-build/
+ * brightness_control.py and button_handler.py):
+ * - The dial is sampled every millisecond and decoded from its gray code.
+ *   Clockwise brightens; brightness follows how far it turned, eases into
+ *   each new level and goes through a gamma curve so the whole arc is useful.
+ * - SW1 (right) shuts down: PRAM and disks are saved, the screen goes dark
+ *   and the board sleeps until SW1 is pressed again.
+ * - SW2 (left) restarts the Mac.
+ *
+ * Pins: with the screen at 12-bit colour, GPIO 20/21 (dial) and 6/36
+ * (buttons) are free. See docs/wiring.md.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#include "board.h"
+#include "board_controls.h"
+
+#include <math.h>
+
+#include "driver/gpio.h"
+#include "esp_log.h"
+#include "esp_sleep.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+static const char *TAG = "controls";
+
+#define PIN_DIAL_A 20	/* encoder CLK, J4 "Dial A" */
+#define PIN_DIAL_B 21	/* encoder DT, J4 "Dial B" */
+#define PIN_SW1 6	/* right button: shut down */
+#define PIN_SW2 36	/* left button: restart the Mac */
+
+/* Dial feel, from the Pi build */
+#define LEVEL_PER_COUNT 4
+#define DIAL_DIRECTION (-1)	/* clockwise brightens, as on a compact Mac */
+#define DEADBAND 1
+#define REVERSE_DEADBAND 4
+#define IDLE_RESET_MS 400
+#define RAMP_PER_TICK 1.0f
+#define GAMMA 2.2f
+#define MIN_DUTY 0.02f	/* lowest visible level; 0 is fully dark */
+
+#define DEBOUNCE_MS 30
+
+static const int8_t transition[16] = {
+	0, -1, 1, 0,
+	1, 0, 0, -1,
+	-1, 0, 0, 1,
+	0, 1, -1, 0,
+};
+
+static volatile int dial_level = 100;	/* 0-100 */
+static controls_action_fn on_action;
+
+static void apply_backlight(float level)
+{
+	float duty = level <= 0 ? 0 : MIN_DUTY + (1.0f - MIN_DUTY) * powf(level / 100.0f, GAMMA);
+	board_backlight_fraction(duty);
+}
+
+static void controls_task(void *arg)
+{
+	int state = (gpio_get_level(PIN_DIAL_A) << 1) | gpio_get_level(PIN_DIAL_B);
+	int accum = 0, last_dir = 0;
+	int64_t last_count_ms = 0;
+	float shown = (float)dial_level;
+	int sw_stable[2] = {1, 1}, sw_since[2] = {0, 0};
+	const int sw_pins[2] = {PIN_SW1, PIN_SW2};
+	apply_backlight(shown);
+
+	for (;;) {
+		vTaskDelay(1);
+		int64_t now = esp_timer_get_time() / 1000;
+
+		/* dial */
+		int s = (gpio_get_level(PIN_DIAL_A) << 1) | gpio_get_level(PIN_DIAL_B);
+		int step = transition[(state << 2) | s] * DIAL_DIRECTION;
+		state = s;
+		if (step) {
+			if (now - last_count_ms > IDLE_RESET_MS) accum = 0;
+			last_count_ms = now;
+			accum += step;
+			int dir = accum > 0 ? 1 : -1;
+			int need = (last_dir && dir != last_dir) ? REVERSE_DEADBAND : DEADBAND;
+			if (accum * dir > need) {
+				int level = dial_level + accum * LEVEL_PER_COUNT;
+				dial_level = level < 0 ? 0 : (level > 100 ? 100 : level);
+				last_dir = dir;
+				accum = 0;
+			}
+		}
+		if (shown != dial_level) {
+			float target = (float)dial_level;
+			shown += (target > shown) ? fminf(RAMP_PER_TICK, target - shown) : -fminf(RAMP_PER_TICK, shown - target);
+			apply_backlight(shown);
+		}
+
+		/* buttons: active low, debounced, act on release-to-press edge */
+		for (int i = 0; i < 2; i++) {
+			int v = gpio_get_level(sw_pins[i]);
+			if (v != sw_stable[i]) {
+				if (++sw_since[i] >= DEBOUNCE_MS) {
+					sw_stable[i] = v;
+					sw_since[i] = 0;
+					if (v == 0 && on_action) on_action(i == 0 ? CONTROLS_SHUT_DOWN : CONTROLS_RESTART);
+				}
+			} else {
+				sw_since[i] = 0;
+			}
+		}
+	}
+}
+
+void board_controls_init(controls_action_fn fn)
+{
+	on_action = fn;
+	const gpio_config_t in = {
+		.pin_bit_mask = (1ULL << PIN_DIAL_A) | (1ULL << PIN_DIAL_B) | (1ULL << PIN_SW1) | (1ULL << PIN_SW2),
+		.mode = GPIO_MODE_INPUT,
+		.pull_up_en = GPIO_PULLUP_ENABLE,
+	};
+	gpio_config(&in);
+	xTaskCreatePinnedToCore(controls_task, "controls", 3072, NULL, 7, NULL, 0);
+	ESP_LOGI(TAG, "dial on GPIO %d/%d, buttons on GPIO %d/%d", PIN_DIAL_A, PIN_DIAL_B, PIN_SW1, PIN_SW2);
+}
+
+/* Sleep until SW1 is pressed again (GPIO 6 is a low-power pin that can wake the chip). */
+void board_controls_sleep(void)
+{
+	board_backlight_fraction(0);
+	while (gpio_get_level(PIN_SW1) == 0) vTaskDelay(pdMS_TO_TICKS(10));	/* wait for release */
+	vTaskDelay(pdMS_TO_TICKS(50));
+	esp_sleep_enable_ext1_wakeup_io(1ULL << PIN_SW1, ESP_EXT1_WAKEUP_ANY_LOW);
+	ESP_LOGI(TAG, "shut down; press the right button to start again");
+	vTaskDelay(pdMS_TO_TICKS(50));
+	esp_deep_sleep_start();
+}
+
+/* For the USB "press" command: act as if a button was pressed */
+void board_controls_press(int button)
+{
+	if (on_action) on_action(button == 1 ? CONTROLS_SHUT_DOWN : CONTROLS_RESTART);
+}

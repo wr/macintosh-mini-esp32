@@ -27,6 +27,7 @@ bool board_lcd_init(void);
 uint16_t *board_lcd_framebuffer(void);	/* panel layout, RGB565, PSRAM */
 void board_lcd_flush(int first_row, int last_row);	/* write cached rows back for scanout */
 void board_backlight(int percent);
+void board_backlight_fraction(float duty);	/* 0..1 of full PWM */
 
 /* The speaker runs at 22050 Hz: the ES8311 has no clock setting for the
  * Mac's own 22254.5 Hz. Mac sound plays 0.9% slow, which nobody can hear. */

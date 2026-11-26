@@ -39,7 +39,8 @@ main/audio_esp32.cpp     Mac sound and the startup chime
 main/sys_esp32.cpp       disk images on the card
 main/prefs_esp32.cpp     settings file on the card (Basilisk II prefs format), defaults
 main/control.cpp         USB control link: screenshots, mouse, keys
-main/board_*.c           the NANO's screen port, card slot and codec
+main/board_*.c           the NANO's screen port, card slot, codec, dial and buttons
+main/net.c               Wi-Fi through the C5, clock, C5 firmware update
 tools/gen_cpu.sh         builds upstream's 68k code generators for the build machine
 docs/wiring.md           screen wiring
 ```
@@ -49,5 +50,7 @@ docs/wiring.md           screen wiring
   buffer are in PSRAM. The 256 KB bank table stays in on-chip RAM; the 256 KB opcode table is moved
   to PSRAM from `sysdeps.h` because both don't fit.
 - Core 1 runs only the 68k. Core 0 runs the tick, video, sound and control tasks.
+- Screen: 12-bit colour (RGB565 frame buffer, low bits left unwired) so GPIO 6, 20, 21, 36 are free
+  for the buttons and dial.
 - Sound is 16-bit stereo. The Mac sees 22254.5 Hz; the speaker runs at 22050 Hz because the ES8311
   has no clock setting for 22254.5.

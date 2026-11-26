@@ -21,6 +21,7 @@
 #include "video_esp32.h"
 #include "audio_esp32.h"
 #include "net.h"
+#include "board_controls.h"
 
 #include <dirent.h>
 #include <strings.h>
@@ -167,6 +168,18 @@ static void cpu_task(void *arg)
 	QuitEmulator();
 }
 
+/* ---------------------------------------------------------------- buttons */
+
+extern void SysFlushAll(void);
+
+static void on_button(controls_action action)
+{
+	SaveXPRAM();
+	SysFlushAll();
+	if (action == CONTROLS_SHUT_DOWN) board_controls_sleep();
+	else esp_restart();
+}
+
 /* ---------------------------------------------------------------- start-up */
 
 
@@ -250,6 +263,7 @@ extern "C" void app_main(void)
 	}
 
 	net_init();	/* after the card: the C5 link shares the SD controller */
+	board_controls_init(on_button);
 	audio_board_init();
 	audio_play_chime(BOARD_CARD_DIR "/chime.wav");
 

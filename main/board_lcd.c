@@ -2,8 +2,8 @@
  * board_lcd.c - the Pi's Waveshare 2.8inch DPI LCD on the P4's parallel RGB port
  *
  * The panel needs no init commands (Waveshare's Pi overlays only set pins and
- * timing). Bench wiring: RGB565 in DE mode, no sync wires; the two unused
- * low colour bits (B0, R0) are tied to ground. See docs/wiring.md.
+ * timing). Wiring: 12-bit colour in DE mode, no sync wires; the panel's two
+ * lowest bits of each colour are tied to ground. See docs/wiring.md.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -31,30 +31,35 @@ static const char *TAG = "lcd";
  * pin is only JTAG TMS: it doesn't pick the boot mode and isn't part of the
  * SDIO link, so the screen and Wi-Fi can share it. */
 
+/* 12-bit colour: the top 4 bits of each RGB565 channel. The low data lines
+ * (D0, D5, D6, D11) are left off so GPIO 6, 20, 21 and 36 are free for the
+ * dial and buttons; the panel's low colour inputs are tied to ground. */
 static const int data_pins[16] = {
-	6, 2, 3, 4, 5,          /* B1..B5 -> D0..D4 */
-	20, 21, 22, 23, 24, 25, /* G0..G5 -> D5..D10 */
-	36, 26, 27, 32, 33,     /* R1..R5 -> D11..D15 */
+	-1, 2, 3, 4, 5,          /* B2..B5 <- D1..D4 */
+	-1, -1, 22, 23, 24, 25,  /* G2..G5 <- D7..D10 */
+	-1, 26, 27, 32, 33,      /* R2..R5 <- D12..D15 */
 };
 
 static esp_lcd_panel_handle_t panel;
 static uint16_t *fb;
 static bool backlight_ready;
 
-void board_backlight(int percent)
+void board_backlight_fraction(float duty)
 {
 	if (!backlight_ready) return;
-	if (percent < 0) percent = 0;
-	if (percent > 100) percent = 100;
-	ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 1023u * (uint32_t)percent / 100u);
+	if (duty < 0) duty = 0;
+	if (duty > 1) duty = 1;
+	ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, (uint32_t)(duty * 16383.0f + 0.5f));
 	ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
 }
+
+void board_backlight(int percent) { board_backlight_fraction(percent / 100.0f); }
 
 static void backlight_init(void)
 {
 	const ledc_timer_config_t timer = {
 		.speed_mode = LEDC_LOW_SPEED_MODE,
-		.duty_resolution = LEDC_TIMER_10_BIT,
+		.duty_resolution = LEDC_TIMER_14_BIT,	/* fine steps for the dial's dark end */
 		.timer_num = LEDC_TIMER_0,
 		.freq_hz = 1000, /* same 1 kHz the Pi build uses */
 		.clk_cfg = LEDC_AUTO_CLK,

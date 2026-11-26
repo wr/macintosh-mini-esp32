@@ -26,12 +26,22 @@ static const char *TAG = "sys";
 volatile uint32 disk_reads, disk_read_kb, disk_read_us;
 
 struct file_handle {
+	file_handle *next;	/* open images, for SysFlushAll */
 	FIL fil;
 	DWORD *clmt;	/* fast-seek cluster map */
 	loff_t size;
 	bool read_only;
 	bool is_cdrom;
 };
+
+static file_handle *open_files;
+
+/* Write every open image's pending data to the card (before power-off) */
+void SysFlushAll(void)
+{
+	for (file_handle *fh = open_files; fh; fh = fh->next)
+		if (!fh->read_only) f_sync(&fh->fil);
+}
 
 /* "/sd/name" -> FatFs "0:/name" (the card is the only FAT volume) */
 static void fatfs_path(const char *name, char *out, size_t size)
@@ -81,6 +91,8 @@ void *Sys_open(const char *name, bool read_only, bool is_cdrom)
 		fh->clmt = NULL;
 		if (r != FR_NOT_ENOUGH_CORE) break;
 	}
+	fh->next = open_files;
+	open_files = fh;
 	ESP_LOGI(TAG, "opened %s (%lld KB%s, %s)", name, (long long)(fh->size / 1024),
 	         read_only ? ", read only" : "",
 	         fh->clmt ? "fast seek" : "slow seek: no cluster map");
@@ -91,6 +103,8 @@ void Sys_close(void *arg)
 {
 	file_handle *fh = (file_handle *)arg;
 	if (!fh) return;
+	for (file_handle **p = &open_files; *p; p = &(*p)->next)
+		if (*p == fh) { *p = fh->next; break; }
 	f_close(&fh->fil);
 	if (fh->clmt) heap_caps_free(fh->clmt);
 	delete fh;

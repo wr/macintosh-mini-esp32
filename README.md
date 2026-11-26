@@ -7,7 +7,7 @@ It's an experiment while the Raspberry Pi Zero 2 W is hard to buy. It works on a
 ## What you need
 
 - Waveshare ESP32-P4-NANO (the WIFI6-DB version is what it's tested on)
-- Waveshare 2.8inch DPI LCD, the screen the Pi build uses, wired as in [docs/wiring.md](docs/wiring.md)
+- Waveshare 2.8inch DPI LCD, the screen the Pi build uses, and the Maclock's dial and buttons, wired as in [docs/wiring.md](docs/wiring.md)
 - A microSD card formatted FAT32, with these files in its top folder:
   - `ROM`: a 68k Mac ROM (`064DC91D` is a common one), the same file the Pi build uses
   - a disk image ending in `.hda`, `.dsk` or `.img`, for example the Mini's [Mac OS 8.1 disk](https://archive.org/details/macos-8.1-basilisk-ii)
