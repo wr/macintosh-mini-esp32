@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -72,6 +73,18 @@ static uint8_t mouse_buttons;
 static uint8_t last_keys[6], last_mods;
 static bool caps_locked;
 
+#define MIN_CLICK_US 80000
+static esp_timer_handle_t release_timer;
+static int64_t pressed_at;
+static volatile bool mac_button_down;
+
+static void release(void *arg)
+{
+	if (!mac_button_down || (mouse_buttons & 7)) return;	/* pressed again meanwhile */
+	mac_button_down = false;
+	ADBMouseUp(0);
+}
+
 static void mouse_report(const uint8_t *d, size_t n)
 {
 	if (n < 3) return;
@@ -85,10 +98,21 @@ static void mouse_report(const uint8_t *d, size_t n)
 		if (mouse_y >= SCREEN_H) mouse_y = SCREEN_H - 1;
 		ADBMouseMoved(mouse_x, mouse_y);
 	}
-	/* Any button is the Mac's one button */
+	/* Any button is the Mac's one button. The Mac checks it about 60 times a
+	 * second, and a click that's over between two checks is lost: hold every
+	 * press for at least MIN_CLICK_US, releasing it late if need be. */
 	bool down = d[0] & 7, was = mouse_buttons & 7;
-	if (down && !was) ADBMouseDown(0);
-	if (!down && was) ADBMouseUp(0);
+	if (down && !was) {
+		esp_timer_stop(release_timer);
+		if (!mac_button_down) ADBMouseDown(0);
+		mac_button_down = true;
+		pressed_at = esp_timer_get_time();
+	}
+	if (!down && was) {
+		int64_t held = esp_timer_get_time() - pressed_at;
+		if (held >= MIN_CLICK_US) release(NULL);
+		else esp_timer_start_once(release_timer, MIN_CLICK_US - held);
+	}
 	mouse_buttons = d[0];
 }
 
@@ -198,6 +222,8 @@ static void usb_task(void *arg)
 void usb_input_init(void)
 {
 	connected = xQueueCreate(4, sizeof(hid_host_device_handle_t));
+	const esp_timer_create_args_t t = {.callback = release, .name = "click"};
+	esp_timer_create(&t, &release_timer);
 	xTaskCreatePinnedToCore(usb_task, "usb", 4096, xTaskGetCurrentTaskHandle(), 5, NULL, 0);
 	ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
 	const hid_host_driver_config_t cfg = {
