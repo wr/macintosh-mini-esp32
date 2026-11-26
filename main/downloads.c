@@ -239,7 +239,10 @@ bool download_disk_to(const char *final, char *why, size_t why_size)
 		if (n <= 0) break;
 		mbedtls_sha256_update(&sha, in, n);
 		got += n;
-		if (length > 0) disk_progress = (int)(got * 100 / length);
+		/* Progress by what's unpacked, not what's downloaded: the end of the
+		 * disk is empty space that compresses to almost nothing, so the last
+		 * percent of the download is hundreds of megabytes of card writes */
+		if (expect_out) disk_progress = (int)((uint64_t)out_total * 100 / expect_out);
 		size_t pos = 0;
 		while (ok && !in_data && pos < (size_t)n) {
 			size_t take = header_need - header_got;
