@@ -49,4 +49,6 @@ void AddPlatformPrefsDefaults(void)
 	PrefsReplaceBool("nosound", false);
 	PrefsReplaceBool("nocdrom", true);
 	PrefsReplaceInt32("tzoffset", 0);
+	PrefsReplaceBool("udptunnel", true);	/* AppleTalk over Wi-Fi, as on the Pi build */
+	PrefsReplaceInt32("udpport", 6066);
 }
