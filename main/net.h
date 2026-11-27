@@ -25,6 +25,7 @@ bool net_connected(void);
 bool net_connected_to(const char *ssid);	/* connected, and to that network */
 void net_stop_joining(void);	/* stop trying any network */
 const char *net_ip(void);	/* "10.0.1.57" while connected, else NULL */
+bool net_signal(char *ssid, size_t size, int *rssi);	/* the network joined and its signal; asks the radio */
 int net_join_failure(void);	/* Wi-Fi reason code of the last failed join, or 0 */
 bool net_set_timezone(const char *tz);	/* POSIX TZ string, e.g. EST5EDT,M3.2.0,M11.1.0 */
 bool net_clock_set(void);	/* true once the clock has come from the internet */

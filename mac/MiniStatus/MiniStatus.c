@@ -5,8 +5,9 @@
  * It draws a battery and a Wi-Fi fan to the left of the menu bar clock, and
  * clicking them opens a menu with the Mini's quick settings.
  *
- * Prototype: the data is made up (the battery drains 1% every two minutes) and
- * choices change only what the menu shows.
+ * The Mini's firmware answers on the Mac's modem port (main/serial_esp32.cpp):
+ * this asks it for the status every two seconds and sends it the changes. On
+ * a Mac that isn't a Mini the port doesn't answer, and this does nothing.
  *
  * Mac OS has no way for an extension to add a menu bar item, so this does what
  * menu bar clocks did: it patches DrawMenuBar to draw itself after the menu bar,
@@ -22,6 +23,8 @@
 #include <Memory.h>
 #include <OSUtils.h>
 #include <Events.h>
+#include <Devices.h>
+#include <Processes.h>
 #include <Traps.h>
 #include <LowMem.h>
 #include <Fonts.h>
@@ -34,8 +37,27 @@ enum {
 	kClockRoom = 56,	/* the menu bar clock's space, left of the Application menu */
 	kPad = 6,
 	kCheckTicks = 30,	/* how often the event filter looks */
-	kDrainTicks = 120 * 60
+	kPollTicks = 120,	/* how often it asks the Mini */
+
+	/* The Mini's private calls on the modem port */
+	kStatusCall = 0x4D53,	/* 'MS' */
+	kChimesCall = 0x4D43,	/* 'MC' */
+	kSetChimeCall = 0x4D63,	/* 'Mc' */
+	kSetDimCall = 0x4D64,	/* 'Md' */
+	kLinkVersion = 1,
+
+	kHasBattery = 1,
+	kCharging = 2,
+	kWiFi = 8,
+	kDimOn = 16
 };
+
+/* What the Mini sends: see serial_esp32.cpp */
+typedef struct {
+	short version, flags, battery, rssi, chime, chimeCount;
+	unsigned char ssid[34];	/* Str32 and a pad byte */
+	unsigned char ip[16];	/* Str15 */
+} MiniState;
 
 typedef pascal void (*DrawMenuBarProc)(void);
 typedef pascal long (*MenuSelectProc)(Point);
@@ -44,38 +66,109 @@ static DrawMenuBarProc gOldDrawMenuBar;
 static MenuSelectProc gOldMenuSelect;
 long gOldGNE;	/* used from the assembly below */
 
+static short gRef;	/* the modem port's driver */
+static MiniState gState, gDrawn;
+static unsigned char gChimeNames[512];	/* count, then Pascal strings */
+static short gMenuID, gChimeMenuID;
+
 static Rect gRect;	/* where it was last drawn */
+static Point gProbe;	/* a pixel it drew dark, to see whether it's still there */
 static Boolean gShown, gBusy, gPending;
 static RgnHandle gSavedClip;	/* in the system heap, made once */
-static unsigned long gLastCheck, gLastDrain;
+static unsigned long gLastCheck, gLastPoll;
 
-/* Made-up data */
-static short gBattery = 82;
-static Boolean gCharging = false;
-static short gChime = 2;	/* item in the chime menu; 10 = None */
-static Boolean gDim = true;
-static short gDrawnBattery = -1;
-
-static const unsigned char *const kChimes[] = {
-	"\pMacintosh I (1984)", "\pMacintosh II (1987)", "\pMacintosh LC (1990)", "\pQuadra (1991)",
-	"\pQuadra AV (1993)", "\pPower Mac (1994)", "\pPower Mac PCI", "\pTwentieth Anniversary (1997)",
-};
-#define CHIME_COUNT (sizeof(kChimes) / sizeof(kChimes[0]))
-
-/* 15 x 11, one bit a pixel */
-static const unsigned short kWiFiBits[11] = {
-	0x0FE0, 0x3FF8, 0x600C, 0xC7C6, 0x1FF0, 0x3018, 0x07C0, 0x0FE0, 0x0000, 0x0380, 0x0380,
+/* 15 x 11, one bit a pixel: the dot, then the arcs from the inside out */
+static const unsigned short kWiFiBits[4][11] = {
+	{0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0380, 0x0380},
+	{0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x07C0, 0x0FE0, 0x0000, 0x0000, 0x0000},
+	{0x0000, 0x0000, 0x0000, 0x07C0, 0x1FF0, 0x3018, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+	{0x0FE0, 0x3FF8, 0x600C, 0xC006, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
 };
 
 /* Mac OS 8.1's Platinum menu bar, from screenshots: a white top row, grey, a
  * darker row, then the black line. A pulled-down title is blue, lighter at the
- * top and darker at the bottom. */
+ * top and darker at the bottom. Missing signal is drawn faint. */
 static const RGBColor kBarColor = {0xDDDD, 0xDDDD, 0xDDDD};
 static const RGBColor kHiliteTop = {0x9999, 0x9999, 0xDDDD};
 static const RGBColor kHiliteColor = {0x4949, 0x4848, 0xBBBB};
 static const RGBColor kHiliteBottom = {0x0000, 0x0000, 0xBBBB};
 static const RGBColor kBlack = {0, 0, 0};
 static const RGBColor kWhite = {0xFFFF, 0xFFFF, 0xFFFF};
+static const RGBColor kFaint = {0x9999, 0x9999, 0x9999};
+
+/* ---------------------------------------------------------------- the Mini */
+
+static OSErr OpenLink(void)
+{
+	ParamBlockRec pb = {0};
+	OSErr err;
+	pb.ioParam.ioNamePtr = (StringPtr)"\p.AOut";
+	err = PBOpenSync(&pb);
+	gRef = pb.ioParam.ioRefNum;
+	return err;
+}
+
+/* Another program may have used the modem port and closed it: open it again */
+static OSErr LinkCall(Boolean status, short code, short p0, short p1, short p2)
+{
+	CntrlParam pb;
+	OSErr err;
+	short tries;
+	for (tries = 0; tries < 2; tries++) {
+		pb = (CntrlParam){0};
+		pb.ioCRefNum = gRef;
+		pb.csCode = code;
+		pb.csParam[0] = p0;
+		pb.csParam[1] = p1;
+		pb.csParam[2] = p2;
+		err = status ? PBStatusSync((ParmBlkPtr)&pb) : PBControlSync((ParmBlkPtr)&pb);
+		if (err != notOpenErr || OpenLink() != noErr) break;
+	}
+	return err;
+}
+
+static OSErr LinkStatus(short code, void *buffer, short size)
+{
+	/* the buffer's address, then its size */
+	return LinkCall(true, code, (unsigned long)buffer >> 16, (unsigned long)buffer, size);
+}
+
+static OSErr LinkControl(short code, short value)
+{
+	return LinkCall(false, code, value, 0, 0);
+}
+
+static Boolean ReadState(void)
+{
+	MiniState s;
+	if (LinkStatus(kStatusCall, &s, sizeof(s)) != noErr || s.version != kLinkVersion) return false;
+	gState = s;
+	return true;
+}
+
+/* GetFrontProcess isn't in Multiversal Interfaces */
+pascal OSErr GetFrontProcess(ProcessSerialNumber *psn) M68K_INLINE(0x70FF, 0x2F00, 0x3F3C, 0x0039, 0xA88F);
+
+static Boolean gHasProcessMgr;
+
+/* The event filter runs in background processes too, faceless ones among
+ * them with no QuickDraw of their own: only the front application draws or
+ * opens the menu. */
+static Boolean InFront(void)
+{
+	ProcessSerialNumber current, front;
+	Boolean same = false;
+	if (!gHasProcessMgr) return true;
+	if (GetCurrentProcess(&current) != noErr || GetFrontProcess(&front) != noErr) return false;
+	return SameProcess(&current, &front, &same) == noErr && same;
+}
+
+/* 0 to 3 arcs, by signal strength */
+static short Bars(void)
+{
+	if (!(gState.flags & kWiFi)) return 0;
+	return gState.rssi >= -60 ? 3 : gState.rssi >= -70 ? 2 : gState.rssi >= -80 ? 1 : 0;
+}
 
 /* ---------------------------------------------------------------- strings */
 
@@ -91,6 +184,7 @@ static void PCatNum(unsigned char *dst, short n)
 {
 	unsigned char digits[8];
 	short i = 0;
+	if (n < 0) n = 0;
 	do {
 		digits[i++] = '0' + n % 10;
 		n /= 10;
@@ -101,7 +195,7 @@ static void PCatNum(unsigned char *dst, short n)
 static void PercentText(unsigned char *s)
 {
 	s[0] = 0;
-	PCatNum(s, gBattery);
+	PCatNum(s, gState.battery);
 	PCat(s, "\p%");
 }
 
@@ -124,8 +218,12 @@ static Boolean GoodHandle(Handle h)
 static short ItemWidth(void)
 {
 	unsigned char s[8];
-	PercentText(s);
-	return kPad + 20 + 3 + StringWidth(s) + 9 + 15 + kPad;
+	short w = kPad + 15 + kPad;
+	if (gState.flags & kHasBattery) {
+		PercentText(s);
+		w += 20 + 3 + StringWidth(s) + 9;
+	}
+	return w;
 }
 
 /* The menu bar's layout, from the current menu list: the system menus at the
@@ -184,7 +282,8 @@ static Boolean Covered(const Rect *r)
 static void DrawItem(const Rect *r, Boolean hilite)
 {
 	CGrafPtr wm;
-	short barHeight = LMGetMBarHeight(), mid = barHeight / 2, x = r->left + kPad, fill, baseline;
+	short barHeight = LMGetMBarHeight(), mid = barHeight / 2, x = r->left + kPad, fill, baseline, i, bars = Bars();
+	const RGBColor *ink = hilite ? &kWhite : &kBlack, *faint = hilite ? &kHiliteTop : &kFaint;
 	Rect body, nub, level, dst, src, band;
 	unsigned char pct[8];
 	FontInfo fi;
@@ -207,35 +306,47 @@ static void DrawItem(const Rect *r, Boolean hilite)
 		RGBForeColor((RGBColor *)&kHiliteBottom);
 		PaintRect(&band);
 	}
-	RGBForeColor((RGBColor *)(hilite ? &kWhite : &kBlack));
+	RGBForeColor((RGBColor *)ink);
 	RGBBackColor((RGBColor *)(hilite ? &kHiliteColor : &kBarColor));
 
-	/* Battery: a 17 x 10 body, a nub, and the charge inside */
-	SetRect(&body, x, mid - 5, x + 17, mid + 5);
-	FrameRect(&body);
-	SetRect(&nub, x + 17, mid - 2, x + 19, mid + 2);
-	PaintRect(&nub);
-	fill = (13 * gBattery + 50) / 100;
-	if (fill < 1) fill = 1;
-	SetRect(&level, x + 2, mid - 3, x + 2 + fill, mid + 3);
-	PaintRect(&level);
-	x += 20 + 3;
+	if (gState.flags & kHasBattery) {
+		/* A 17 x 10 body, a nub, and the charge inside */
+		SetRect(&body, x, mid - 5, x + 17, mid + 5);
+		FrameRect(&body);
+		SetRect(&nub, x + 17, mid - 2, x + 19, mid + 2);
+		PaintRect(&nub);
+		fill = (13 * gState.battery + 50) / 100;
+		if (fill < 1) fill = 1;
+		if (fill > 13) fill = 13;
+		SetRect(&level, x + 2, mid - 3, x + 2 + fill, mid + 3);
+		PaintRect(&level);
+		gProbe.h = x;
+		gProbe.v = mid - 5;
+		x += 20 + 3;
 
-	PercentText(pct);
-	GetFontInfo(&fi);
-	baseline = (barHeight - (fi.ascent + fi.descent)) / 2 + fi.ascent;
-	MoveTo(x, baseline);
-	DrawString(pct);
-	x += StringWidth(pct) + 9;
+		PercentText(pct);
+		GetFontInfo(&fi);
+		baseline = (barHeight - (fi.ascent + fi.descent)) / 2 + fi.ascent;
+		MoveTo(x, baseline);
+		DrawString(pct);
+		x += StringWidth(pct) + 9;
+	} else {
+		gProbe.h = x + 7;	/* the Wi-Fi dot */
+		gProbe.v = mid + 4;
+	}
 
-	bits.baseAddr = (Ptr)kWiFiBits;
+	/* The dot, then an arc for each bar of signal; the rest faint */
 	bits.rowBytes = 2;
 	SetRect(&bits.bounds, 0, 0, 15, 11);
 	src = bits.bounds;
 	SetRect(&dst, x, mid - 5, x + 15, mid + 6);
-	CopyBits(&bits, (BitMap *)&((GrafPtr)wm)->portBits, &src, &dst, srcOr, NULL);
+	for (i = 0; i < 4; i++) {
+		RGBForeColor((RGBColor *)((gState.flags & kWiFi) && i <= bars ? ink : faint));
+		bits.baseAddr = (Ptr)kWiFiBits[i];
+		CopyBits(&bits, (BitMap *)&((GrafPtr)wm)->portBits, &src, &dst, srcOr, NULL);
+	}
 
-	gDrawnBattery = gBattery;
+	gDrawn = gState;
 }
 
 /* Draw it where it belongs now, with the port and its settings put back after. */
@@ -248,7 +359,8 @@ static void DrawStatus(Boolean hilite)
 	short font, size, mode;
 	Style face;
 	RgnHandle clip = gSavedClip;
-	Rect r;
+	Rect r, old;
+	Boolean wasShown;
 
 	/* Nothing here allocates in the current heap: this runs inside any
 	 * application, including one whose heap is being torn down as it quits. */
@@ -270,8 +382,19 @@ static void DrawStatus(Boolean hilite)
 	TextFace(0);
 	TextMode(srcOr);
 
+	wasShown = gShown;
+	old = gRect;
 	gShown = FindRect(&r) && !Covered(&r);
 	if (gShown) {
+		/* Narrower than before (99% after 100%): clear what's left of the old one */
+		if (wasShown && old.left < r.left && old.right == r.right) {
+			old.right = r.left;
+			old.top++;
+			old.bottom--;
+			ClipRect(&old);
+			RGBForeColor((RGBColor *)&kBarColor);
+			PaintRect(&old);
+		}
 		gRect = r;
 		ClipRect(&r);
 		DrawItem(&r, hilite);
@@ -288,7 +411,8 @@ static void DrawStatus(Boolean hilite)
 	SetPort(savedPort);
 }
 
-/* Still on screen? Its battery outline's top-left pixel is black when it is. */
+/* Still on screen? Something the menu bar repaints has wiped it if the pixel
+ * it drew dark is back to the bar's grey. */
 static Boolean StillDrawn(void)
 {
 	GrafPtr savedPort;
@@ -297,9 +421,9 @@ static Boolean StillDrawn(void)
 	GetPort(&savedPort);
 	GetCWMgrPort(&wm);
 	SetPort((GrafPtr)wm);
-	GetCPixel(gRect.left + kPad, LMGetMBarHeight() / 2 - 5, &c);
+	GetCPixel(gProbe.h, gProbe.v, &c);
 	SetPort(savedPort);
-	return c.red < 0x4000 && c.green < 0x4000 && c.blue < 0x4000;
+	return c.red < 0xC000 || c.green < 0xC000 || c.blue < 0xC000;
 }
 
 /* ---------------------------------------------------------------- the menu */
@@ -307,43 +431,57 @@ static Boolean StillDrawn(void)
 static ProcPtr GetToolTrap(short trap);
 static void SetToolTrap(ProcPtr p, short trap);
 
+static short ChimeCount(void)
+{
+	return gChimeNames[0] < gState.chimeCount ? gChimeNames[0] : gState.chimeCount;
+}
+
 static MenuHandle BuildMenus(MenuHandle *chimes)
 {
-	MenuHandle m = NewMenu(kMenuID, "\p"), c = NewMenu(kChimeMenuID, "\p");
-	unsigned char s[64];
-	short i;
+	MenuHandle m = NewMenu(gMenuID, "\p"), c = NewMenu(gChimeMenuID, "\p");
+	unsigned char s[64], *name = gChimeNames + 1;
+	short i, item = 0, count = ChimeCount();
 	if (!m || !c) {
 		if (m) DisposeMenu(m);
 		if (c) DisposeMenu(c);
 		return NULL;
 	}
 	/* Items are added as "x" and then named, so a "%" or "(" in a name stays text */
+	if (gState.flags & kHasBattery) {
+		s[0] = 0;
+		PCat(s, "\pBattery: ");
+		PCatNum(s, gState.battery);
+		PCat(s, gState.flags & kCharging ? "\p%, charging" : "\p%");
+		AppendMenu(m, "\px");
+		SetMenuItemText(m, ++item, s);
+		DisableItem(m, item);
+	}
 	s[0] = 0;
-	PCat(s, "\pBattery: ");
-	PCatNum(s, gBattery);
-	PCat(s, gCharging ? "\p%, charging" : "\p%");
+	PCat(s, "\pWi-Fi: ");
+	if (!(gState.flags & kWiFi)) PCat(s, "\pnot connected");
+	else PCat(s, gState.ssid[0] ? gState.ssid : (unsigned char *)"\pconnected");
 	AppendMenu(m, "\px");
-	SetMenuItemText(m, 1, s);
-	DisableItem(m, 1);
-	AppendMenu(m, "\px");
-	SetMenuItemText(m, 2, "\pWi-Fi: Home Network");
-	DisableItem(m, 2);
+	SetMenuItemText(m, ++item, s);
+	DisableItem(m, item);
 	AppendMenu(m, "\p(-");
+	item++;
 	AppendMenu(m, "\pStartup Chime");
-	SetItemCmd(m, 4, 0x1B)	/* hMenuCmd: a submenu */;
-	SetItemMark(m, 4, kChimeMenuID);
+	SetItemCmd(m, ++item, 0x1B);	/* hMenuCmd: a submenu */
+	SetItemMark(m, item, gChimeMenuID);
+	if (!count) DisableItem(m, item);
 	AppendMenu(m, "\pDim the Screen at Night");
-	CheckItem(m, 5, gDim);
+	CheckItem(m, ++item, (gState.flags & kDimOn) != 0);
 	AppendMenu(m, "\p(-");
 	AppendMenu(m, "\pMacintosh Mini Settings\xC9");
 
-	for (i = 0; i < (short)CHIME_COUNT; i++) {
+	for (i = 1; i <= count; i++) {
 		AppendMenu(c, "\px");
-		SetMenuItemText(c, i + 1, kChimes[i]);
+		SetMenuItemText(c, i, name);
+		name += name[0] + 1;
 	}
 	AppendMenu(c, "\p(-");
 	AppendMenu(c, "\pNone");
-	CheckItem(c, gChime, true);
+	CheckItem(c, gState.chime ? gState.chime : count + 2, true);
 	*chimes = c;
 	return m;
 }
@@ -354,7 +492,16 @@ static void DoMenu(void)
 	ProcPtr current;
 	long choice;
 	unsigned long start;
+	short item, first, count;
 	THz zone = GetZone();
+
+	ReadState();
+	first = gState.flags & kHasBattery ? 1 : 0;
+	count = ChimeCount();
+	/* The menu list is the application's: use IDs it doesn't */
+	for (gMenuID = kMenuID; GetMenuHandle(gMenuID) && gMenuID > kMenuID - 50; gMenuID--) {}
+	for (gChimeMenuID = kChimeMenuID; GetMenuHandle(gChimeMenuID) && gChimeMenuID > 1; gChimeMenuID--) {}
+	if (GetMenuHandle(gMenuID) || GetMenuHandle(gChimeMenuID)) return;
 	/* In the system heap: this runs inside the application's GetNextEvent,
 	 * where it doesn't expect its own heap to move */
 	SetZone(LMGetSysZone());
@@ -364,11 +511,6 @@ static void DoMenu(void)
 	InsertMenu(c, -1);	/* hierMenu */
 	InsertMenu(m, -1);
 	DrawStatus(true);
-	/* In case PopUpMenuSelect goes through the MenuSelect trap (and the system's
-	 * patches on it look at who called): take this patch out of the way while
-	 * it runs, then put back exactly what was there (another extension may have
-	 * patched it since). Added while the menu didn't track; whether it's still
-	 * needed now that the menu opens outside MenuSelect isn't tested. */
 	/* Like the menu bar's own menus: a quick click on it leaves the menu open
 	 * until the next click, and a press can drag down into it. A pop-up opened
 	 * with the button still down closes when it comes up, so wait a moment
@@ -378,24 +520,31 @@ static void DoMenu(void)
 		if (!PtInRect(*(Point *)0x0830, &gRect)) break;	/* Mouse: dragging into the menu */
 		if (TickCount() - start > *(unsigned long *)0x02F0) break;	/* DoubleTime: a long press */
 	}
+	/* In case PopUpMenuSelect goes through the MenuSelect trap (and the system's
+	 * patches on it look at who called): take this patch out of the way while
+	 * it runs, then put back exactly what was there (another extension may have
+	 * patched it since). Added while the menu didn't track; whether it's still
+	 * needed now that the menu opens outside MenuSelect isn't tested. */
 	current = GetToolTrap(_MenuSelect);
 	SetToolTrap((ProcPtr)gOldMenuSelect, _MenuSelect);
 	choice = PopUpMenuSelect(m, gRect.bottom + 1, gRect.left, 1);
 	SetToolTrap(current, _MenuSelect);
 	DrawStatus(false);
-	DeleteMenu(kMenuID);
-	DeleteMenu(kChimeMenuID);
+	DeleteMenu(gMenuID);
+	DeleteMenu(gChimeMenuID);
 	DisposeMenu(m);
 	DisposeMenu(c);
 
-	if (HiWord(choice) == kMenuID) {
-		switch (LoWord(choice)) {
-		case 5: gDim = !gDim; break;
-		case 7: SysBeep(10); break;	/* the control panel isn't built yet */
-		}
-	} else if (HiWord(choice) == kChimeMenuID && LoWord(choice) != CHIME_COUNT + 1) {
-		gChime = LoWord(choice);
+	item = LoWord(choice);
+	if (HiWord(choice) == gMenuID) {
+		/* Battery (when there is one), Wi-Fi, -, Startup Chime, Dim, -, Settings */
+		if (item == first + 4) LinkControl(kSetDimCall, !(gState.flags & kDimOn));
+		else if (item == first + 6) SysBeep(10);	/* the control panel isn't built yet */
+	} else if (HiWord(choice) == gChimeMenuID) {
+		if (item <= count) LinkControl(kSetChimeCall, item);
+		else if (item == count + 2) LinkControl(kSetChimeCall, 0);
 	}
+	ReadState();
 }
 
 /* ---------------------------------------------------------------- patches */
@@ -424,23 +573,25 @@ static pascal long MyMenuSelect(Point where)
 __attribute__((used)) void GNEHook(void)
 {
 	unsigned long now;
-	if (gBusy) return;
+	Boolean changed = false;
+	if (gBusy || !InFront()) return;
+	gBusy = true;
 	if (gPending) {
 		gPending = false;
-		gBusy = true;
 		DoMenu();
 		gBusy = false;
 		return;
 	}
 	now = TickCount();
-	if (now - gLastCheck < kCheckTicks) return;
-	gLastCheck = now;
-	if (now - gLastDrain >= kDrainTicks) {
-		gLastDrain = now;
-		if (gBattery > 5) gBattery--;
+	if (now - gLastPoll >= kPollTicks) {
+		gLastPoll = now;
+		changed = ReadState() && (gState.flags != gDrawn.flags || gState.battery != gDrawn.battery ||
+		                          gState.rssi != gDrawn.rssi);
 	}
-	gBusy = true;
-	if (!gShown || gBattery != gDrawnBattery || !StillDrawn()) DrawStatus(false);
+	if (changed || now - gLastCheck >= kCheckTicks) {
+		gLastCheck = now;
+		if (changed || !gShown || !StillDrawn()) DrawStatus(false);
+	}
 	gBusy = false;
 }
 
@@ -459,6 +610,18 @@ __asm__(
 	"1:	rts\n");
 
 /* ---------------------------------------------------------------- start-up */
+
+/* Restart in Basilisk II keeps the Mac's memory, and Mac OS starting again
+ * can call the event filter before it sets that up afresh: unhook it, so it
+ * doesn't run this code's old copy, and close the modem port. */
+static pascal void ShutDown(void)
+{
+	ParamBlockRec pb = {0};
+	gBusy = true;
+	if (*(long *)0x029A == (long)MyGNEFilter) *(long *)0x029A = gOldGNE;
+	pb.ioParam.ioRefNum = gRef;
+	PBCloseSync(&pb);
+}
 
 /* _GetToolTrapAddress and _SetToolTrapAddress: trap number in D0, address in A0 */
 static ProcPtr GetToolTrap(short trap)
@@ -485,6 +648,20 @@ void _start(void)
 	SetZone(LMGetSysZone());
 	RETRO68_RELOCATE();
 
+	/* Not a Mini, or its firmware is too old to answer: stay out of the way */
+	if (OpenLink() != noErr || !ReadState()) {
+		SetZone(savedZone);
+		return;
+	}
+	if (LinkStatus(kChimesCall, gChimeNames, sizeof(gChimeNames)) != noErr) gChimeNames[0] = 0;
+
+	gSavedClip = NewRgn();
+	if (!gSavedClip) {
+		SetZone(savedZone);
+		return;
+	}
+	gHasProcessMgr = GetToolTrap(0xA88F) != GetToolTrap(0xA89F);	/* _OSDispatch, _Unimplemented */
+
 	/* Keep this code in memory after the extension's file closes */
 	self = Get1Resource('INIT', 128);
 	if (self) {
@@ -492,14 +669,14 @@ void _start(void)
 		DetachResource(self);
 	}
 
-	gSavedClip = NewRgn();
-	gLastCheck = gLastDrain = TickCount();
+	gLastCheck = gLastPoll = TickCount();
 	gOldDrawMenuBar = (DrawMenuBarProc)GetToolTrap(_DrawMenuBar);
 	SetToolTrap((ProcPtr)MyDrawMenuBar, _DrawMenuBar);
 	gOldMenuSelect = (MenuSelectProc)GetToolTrap(_MenuSelect);
 	SetToolTrap((ProcPtr)MyMenuSelect, _MenuSelect);
 	gOldGNE = *(long *)0x029A;
 	*(long *)0x029A = (long)MyGNEFilter;
+	ShutDwnInstall((ProcPtr)ShutDown, sdOnRestartOrPower);
 
 	SetZone(savedZone);
 }

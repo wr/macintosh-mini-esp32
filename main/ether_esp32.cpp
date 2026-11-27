@@ -40,6 +40,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "net.h"
+#include "serial_esp32.h"
 
 static const char *TAG = "macnet";
 
@@ -192,7 +193,13 @@ bool ether_init(void)
 }
 
 void ether_exit(void) {}
-void ether_reset(void) { net_protocols.clear(); }
+/* Called on every Mac restart (EMUL_OP_RESET), the one platform call there is:
+ * the serial ports need resetting then too */
+void ether_reset(void)
+{
+	net_protocols.clear();
+	SerialReset();
+}
 int16 ether_add_multicast(uint32 pb) { return noErr; }
 int16 ether_del_multicast(uint32 pb) { return noErr; }
 

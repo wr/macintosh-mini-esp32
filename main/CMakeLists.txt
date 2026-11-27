@@ -43,6 +43,8 @@ set(OURS
     update.c
     usb_input.c
     ether_esp32.cpp
+    serial_esp32.cpp
+    mac_link.c
     slirp_port/stubs.c)
 
 set(CORE
@@ -52,7 +54,7 @@ set(CORE
     ${B2}/sony.cpp ${B2}/disk.cpp ${B2}/cdrom.cpp ${B2}/scsi.cpp ${B2}/video.cpp
     ${B2}/audio.cpp ${B2}/user_strings.cpp
     ${B2}/dummy/clip_dummy.cpp
-    ${B2}/dummy/scsi_dummy.cpp ${B2}/dummy/serial_dummy.cpp
+    ${B2}/dummy/scsi_dummy.cpp
     ${B2}/uae_cpu/basilisk_glue.cpp ${B2}/uae_cpu/memory.cpp ${B2}/uae_cpu/newcpu.cpp
     ${B2}/uae_cpu/readcpu.cpp ${B2}/uae_cpu/fpu/fpu_ieee.cpp
     ${GEN}/cpustbl.cpp ${GEN}/cpudefs.cpp ${GEN}/cpuemu.cpp)
