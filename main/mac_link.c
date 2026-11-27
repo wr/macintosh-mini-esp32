@@ -1,15 +1,18 @@
 /*
  * mac_link.c - the Mini's status and settings for software in Mac OS
  *
- * The Mini Status extension asks for these through the Mac's modem port (see
- * serial_esp32.cpp) every couple of seconds.
+ * The Mini Status extension and the Macintosh Mini control panel ask for these
+ * through the Mac's modem port (see serial_esp32.cpp) every couple of seconds.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "mac_link.h"
+#include "audio_esp32.h"
+#include "board.h"
 #include "net.h"
 #include "settings.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -19,9 +22,13 @@
 
 static const char *TAG = "mac_link";
 
+/* Changes from Mac OS not saved yet */
+enum { CHANGED_CHIME = 1, CHANGED_DIM = 2, CHANGED_TIMES = 4, CHANGED_LEVEL = 8, CHANGED_TZ = 16 };
+
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
-static mac_link_state_t state = {.battery = -1};
-static int want_chime = -1, want_dim = -1;	/* changes not saved yet; under lock */
+static mac_link_state_t state = {.battery = -1, .tz = -1};	/* under lock */
+static unsigned changed, changes;	/* under lock; changes counts calls, to see one that came in while saving */
+static volatile bool playing;
 static TaskHandle_t worker;
 
 int mac_link_chime_count(void)
@@ -61,10 +68,17 @@ static void refresh(void)
 	settings_load(&set);
 	s.chime = chime_number(set.chime);
 	s.dim_on = set.saved && set.dim_on;	/* the dimmer ignores settings never saved */
+	s.dim_from = set.dim_from;
+	s.dim_until = set.dim_until;
+	s.dim_level = set.dim_level;
+	s.tz = settings_tz_index(set.tz_name);
 	taskENTER_CRITICAL(&lock);
 	/* A change that arrived meanwhile shows until it's saved */
-	if (want_chime >= 0) s.chime = state.chime;
-	if (want_dim >= 0) s.dim_on = state.dim_on;
+	if (changed & CHANGED_CHIME) s.chime = state.chime;
+	if (changed & CHANGED_DIM) s.dim_on = state.dim_on;
+	if (changed & CHANGED_TIMES) s.dim_from = state.dim_from, s.dim_until = state.dim_until;
+	if (changed & CHANGED_LEVEL) s.dim_level = state.dim_level;
+	if (changed & CHANGED_TZ) s.tz = state.tz;
 	state = s;
 	taskEXIT_CRITICAL(&lock);
 }
@@ -72,22 +86,45 @@ static void refresh(void)
 static void save_changes(void)
 {
 	taskENTER_CRITICAL(&lock);
-	int chime = want_chime, dim = want_dim;
+	unsigned what = changed, seen = changes;
+	mac_link_state_t want = state;
 	taskEXIT_CRITICAL(&lock);
-	if (chime < 0 && dim < 0) return;
+	if (!what) return;
 	settings_t s;
 	settings_load(&s);
-	if (chime >= 0) strlcpy(s.chime, chime ? settings_chimes[chime - 1].file : "", sizeof(s.chime));
-	if (dim >= 0) s.dim_on = dim;
-	ESP_LOGI(TAG, "from Mac OS: chime %s, dimming %s", s.chime[0] ? s.chime : "none", s.dim_on ? "on" : "off");
+	/* Never-saved settings showed dimming off (the dimmer ignores them): saving
+	 * them shouldn't turn on the default */
+	if (!s.saved && !(what & CHANGED_DIM)) s.dim_on = false;
+	if (what & CHANGED_CHIME) strlcpy(s.chime, want.chime ? settings_chimes[want.chime - 1].file : "", sizeof(s.chime));
+	if (what & CHANGED_DIM) s.dim_on = want.dim_on;
+	if (what & CHANGED_TIMES) s.dim_from = want.dim_from, s.dim_until = want.dim_until;
+	if (what & CHANGED_LEVEL) s.dim_level = want.dim_level;
+	if ((what & CHANGED_TZ) && settings_tz_name(want.tz)) strlcpy(s.tz_name, settings_tz_name(want.tz), sizeof(s.tz_name));
+	ESP_LOGI(TAG, "settings from Mac OS");
 	if (!settings_save(&s)) ESP_LOGW(TAG, "settings didn't save");
 	taskENTER_CRITICAL(&lock);
-	if (want_chime == chime) want_chime = -1;
-	if (want_dim == dim) want_dim = -1;
+	if (changes == seen) changed = 0;	/* otherwise save again, with the newer ones */
 	taskEXIT_CRITICAL(&lock);
 	/* Starts a download if the chime isn't on the card yet */
 	char path[96];
-	if (chime > 0) settings_chime_path(path, sizeof(path), false, NULL, 0);
+	if ((what & CHANGED_CHIME) && want.chime > 0) settings_chime_path(path, sizeof(path), false, NULL, 0);
+}
+
+/* Downloading a chime over HTTPS needs a bigger stack than the worker's, as
+ * for the control link's chime command */
+static void play_task(void *arg)
+{
+	int chime = (int)(intptr_t)arg;
+	const char *file = settings_chimes[chime - 1].file;
+	char why[120] = "", path[96];
+	if (settings_fetch_chime(file, why, sizeof(why))) {
+		snprintf(path, sizeof(path), "%s/chimes/%s.wav", BOARD_CARD_DIR, file);
+		audio_play_chime(path);
+	} else {
+		ESP_LOGW(TAG, "can't play %s: %s", file, why);
+	}
+	playing = false;
+	vTaskDelete(NULL);
 }
 
 static void worker_task(void *arg)
@@ -111,19 +148,49 @@ void mac_link_get(mac_link_state_t *out)
 	taskEXIT_CRITICAL(&lock);
 }
 
+/* Called from the 68k task: only notes the change, for the worker to save */
+#define CHANGE(what, assign)                     \
+	do {                                     \
+		taskENTER_CRITICAL(&lock);       \
+		assign;                          \
+		changed |= (what);               \
+		changes++;                       \
+		taskEXIT_CRITICAL(&lock);        \
+		if (worker) xTaskNotifyGive(worker); \
+	} while (0)
+
 void mac_link_set_chime(int chime)
 {
 	if (chime < 0 || chime > mac_link_chime_count()) return;
-	taskENTER_CRITICAL(&lock);
-	want_chime = state.chime = chime;
-	taskEXIT_CRITICAL(&lock);
-	if (worker) xTaskNotifyGive(worker);
+	CHANGE(CHANGED_CHIME, state.chime = chime);
 }
 
 void mac_link_set_dim(bool on)
 {
-	taskENTER_CRITICAL(&lock);
-	want_dim = state.dim_on = on;
-	taskEXIT_CRITICAL(&lock);
-	if (worker) xTaskNotifyGive(worker);
+	CHANGE(CHANGED_DIM, state.dim_on = on);
+}
+
+void mac_link_set_dim_times(int from, int until)
+{
+	if (from < 0 || from >= 24 * 60 || until < 0 || until >= 24 * 60) return;
+	CHANGE(CHANGED_TIMES, (state.dim_from = from, state.dim_until = until));
+}
+
+void mac_link_set_dim_level(int level)
+{
+	if (level < 2 || level > 100) return;
+	CHANGE(CHANGED_LEVEL, state.dim_level = level);
+}
+
+void mac_link_set_tz(int tz)
+{
+	if (!settings_tz_name(tz)) return;
+	CHANGE(CHANGED_TZ, state.tz = tz);
+}
+
+void mac_link_play_chime(int chime)
+{
+	if (chime < 1 || chime > mac_link_chime_count() || playing) return;
+	playing = true;
+	if (xTaskCreatePinnedToCore(play_task, "mac_chime", 12288, (void *)(intptr_t)chime, 2, NULL, 0) != pdPASS) playing = false;
 }

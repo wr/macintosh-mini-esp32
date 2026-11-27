@@ -29,6 +29,9 @@ extern const chime_t settings_chimes[];	/* ends with a NULL name */
 void settings_load(settings_t *s);
 bool settings_save(const settings_t *s);	/* also applies the time zone and dimming */
 const char *settings_tz_rule(const char *tz_name);	/* POSIX rule, or NULL if unknown */
+int settings_tz_count(void);	/* the zones the Mini knows, in alphabetical order */
+const char *settings_tz_name(int i);	/* "America/New_York", or NULL past the end */
+int settings_tz_index(const char *tz_name);	/* -1 if unknown */
 bool settings_set_timezone(const char *tz_name);	/* the phone's zone, before settings are saved */
 
 /* The chime to play at start-up: the chosen one, or the card's own chime.wav if

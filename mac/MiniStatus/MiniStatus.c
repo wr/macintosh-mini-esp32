@@ -9,6 +9,8 @@
  * this asks it for the status every two seconds and sends it the changes. On
  * a Mac that isn't a Mini the port doesn't answer, and this does nothing.
  *
+ * Its Settings item opens the Macintosh Mini control panel (mac/MiniPanel).
+ *
  * Mac OS has no way for an extension to add a menu bar item, so this does what
  * menu bar clocks did: it patches DrawMenuBar to draw itself after the menu bar,
  * patches MenuSelect to catch clicks on itself, and redraws from the event
@@ -30,6 +32,8 @@
 #include <Fonts.h>
 #include <Retro68Runtime.h>
 
+#include "../MiniLink.h"
+
 enum {
 	kMenuID = 30512,	/* the pop-up menu; any ID no application uses */
 	kChimeMenuID = 233,	/* its submenu; submenu IDs must be below 236 */
@@ -39,25 +43,11 @@ enum {
 	kCheckTicks = 30,	/* how often the event filter looks */
 	kPollTicks = 120,	/* how often it asks the Mini */
 
-	/* The Mini's private calls on the modem port */
-	kStatusCall = 0x4D53,	/* 'MS' */
-	kChimesCall = 0x4D43,	/* 'MC' */
-	kSetChimeCall = 0x4D63,	/* 'Mc' */
-	kSetDimCall = 0x4D64,	/* 'Md' */
-	kLinkVersion = 1,
-
-	kHasBattery = 1,
-	kCharging = 2,
-	kWiFi = 8,
-	kDimOn = 16
+	/* Not in Multiversal Interfaces */
+	kOnSystemDisk = -32768,
+	kDontCreateFolder = 0,
+	launchNoFileFlags = 0x0800
 };
-
-/* What the Mini sends: see serial_esp32.cpp */
-typedef struct {
-	short version, flags, battery, rssi, chime, chimeCount;
-	unsigned char ssid[34];	/* Str32 and a pad byte */
-	unsigned char ip[16];	/* Str15 */
-} MiniState;
 
 typedef pascal void (*DrawMenuBarProc)(void);
 typedef pascal long (*MenuSelectProc)(Point);
@@ -66,7 +56,6 @@ static DrawMenuBarProc gOldDrawMenuBar;
 static MenuSelectProc gOldMenuSelect;
 long gOldGNE;	/* used from the assembly below */
 
-static short gRef;	/* the modem port's driver */
 static MiniState gState, gDrawn;
 static unsigned char gChimeNames[512];	/* count, then Pascal strings */
 static short gMenuID, gChimeMenuID;
@@ -97,46 +86,6 @@ static const RGBColor kWhite = {0xFFFF, 0xFFFF, 0xFFFF};
 static const RGBColor kFaint = {0x9999, 0x9999, 0x9999};
 
 /* ---------------------------------------------------------------- the Mini */
-
-static OSErr OpenLink(void)
-{
-	ParamBlockRec pb = {0};
-	OSErr err;
-	pb.ioParam.ioNamePtr = (StringPtr)"\p.AOut";
-	err = PBOpenSync(&pb);
-	gRef = pb.ioParam.ioRefNum;
-	return err;
-}
-
-/* Another program may have used the modem port and closed it: open it again */
-static OSErr LinkCall(Boolean status, short code, short p0, short p1, short p2)
-{
-	CntrlParam pb;
-	OSErr err;
-	short tries;
-	for (tries = 0; tries < 2; tries++) {
-		pb = (CntrlParam){0};
-		pb.ioCRefNum = gRef;
-		pb.csCode = code;
-		pb.csParam[0] = p0;
-		pb.csParam[1] = p1;
-		pb.csParam[2] = p2;
-		err = status ? PBStatusSync((ParmBlkPtr)&pb) : PBControlSync((ParmBlkPtr)&pb);
-		if (err != notOpenErr || OpenLink() != noErr) break;
-	}
-	return err;
-}
-
-static OSErr LinkStatus(short code, void *buffer, short size)
-{
-	/* the buffer's address, then its size */
-	return LinkCall(true, code, (unsigned long)buffer >> 16, (unsigned long)buffer, size);
-}
-
-static OSErr LinkControl(short code, short value)
-{
-	return LinkCall(false, code, value, 0, 0);
-}
 
 static Boolean ReadState(void)
 {
@@ -461,6 +410,54 @@ static short ChimeCount(void)
 	return gChimeNames[0] < gState.chimeCount ? gChimeNames[0] : gState.chimeCount;
 }
 
+/* The Macintosh Mini control panel, in the Control Panels folder under any name */
+static Boolean FindPanel(FSSpec *spec)
+{
+	short vRef, i;
+	long dirID;
+	CInfoPBRec pb;
+	Str63 name;
+	if (FindFolder(kOnSystemDisk, kControlPanelFolderType, kDontCreateFolder, &vRef, &dirID) != noErr) return false;
+	for (i = 1;; i++) {
+		pb = (CInfoPBRec){0};
+		pb.hFileInfo.ioNamePtr = name;
+		pb.hFileInfo.ioVRefNum = vRef;
+		pb.hFileInfo.ioDirID = dirID;
+		pb.hFileInfo.ioFDirIndex = i;
+		if (PBGetCatInfoSync(&pb) != noErr) return false;
+		if (!(pb.hFileInfo.ioFlAttrib & ioDirMask) && pb.hFileInfo.ioFlFndrInfo.fdType == kPanelType &&
+		    pb.hFileInfo.ioFlFndrInfo.fdCreator == kPanelCreator)
+			return FSMakeFSSpec(vRef, dirID, name, spec) == noErr;
+	}
+}
+
+/* Bring it to the front, or start it */
+static void OpenPanel(void)
+{
+	ProcessSerialNumber psn = {0, kNoProcess};
+	ProcessInfoRec info;
+	LaunchParamBlockRec launch;
+	FSSpec spec;
+	while (GetNextProcess(&psn) == noErr) {
+		info = (ProcessInfoRec){0};
+		info.processInfoLength = sizeof(info);
+		if (GetProcessInformation(&psn, &info) == noErr && info.processSignature == kPanelCreator) {
+			SetFrontProcess(&psn);
+			return;
+		}
+	}
+	if (!FindPanel(&spec)) {
+		SysBeep(10);
+		return;
+	}
+	launch = (LaunchParamBlockRec){0};
+	launch.launchBlockID = extendedBlock;
+	launch.launchEPBLength = extendedBlockLen;
+	launch.launchControlFlags = launchContinue | launchNoFileFlags;
+	launch.launchAppSpec = &spec;
+	if (LaunchApplication(&launch) != noErr) SysBeep(10);
+}
+
 static MenuHandle BuildMenus(MenuHandle *chimes)
 {
 	MenuHandle m = NewMenu(gMenuID, "\p"), c = NewMenu(gChimeMenuID, "\p");
@@ -564,7 +561,7 @@ static void DoMenu(void)
 	if (HiWord(choice) == gMenuID) {
 		/* Battery (when there is one), Wi-Fi, -, Startup Chime, Dim, -, Settings */
 		if (item == first + 4) LinkControl(kSetDimCall, !(gState.flags & kDimOn));
-		else if (item == first + 6) SysBeep(10);	/* the control panel isn't built yet */
+		else if (item == first + 6) OpenPanel();
 	} else if (HiWord(choice) == gChimeMenuID) {
 		if (item <= count) LinkControl(kSetChimeCall, item);
 		else if (item == count + 2) LinkControl(kSetChimeCall, 0);

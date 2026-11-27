@@ -75,6 +75,23 @@ const char *settings_tz_rule(const char *tz_name)
 	return NULL;
 }
 
+int settings_tz_count(void)
+{
+	return sizeof(tz_zones) / sizeof(tz_zones[0]);
+}
+
+const char *settings_tz_name(int i)
+{
+	return i >= 0 && i < settings_tz_count() ? tz_zones[i][0] : NULL;
+}
+
+int settings_tz_index(const char *tz_name)
+{
+	for (int i = 0; i < settings_tz_count(); i++)
+		if (strcmp(tz_zones[i][0], tz_name) == 0) return i;
+	return -1;
+}
+
 bool settings_save(const settings_t *s)
 {
 	nvs_handle_t h;
