@@ -337,7 +337,7 @@ static bool rom_checksum_ok(const uint8_t *d, size_t len)
 static bool check_rom(const uint8_t *d, size_t len, char *why, size_t why_size)
 {
 	if (len == 4 * 1024 * 1024) {
-		SAY("That's a PowerPC ROM; this Mac needs a 68k one.");
+		SAY("That's a PowerPC ROM; this Mac needs a 68k one like the Performa ROM.");
 		return false;
 	}
 	if (len != 512 * 1024 && len != 1024 * 1024) {

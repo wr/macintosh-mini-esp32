@@ -39,7 +39,7 @@ static const char *TAG = "setup-web";
 
 #define HOTSPOT_IP "192.168.4.1"
 #define ROM_MAX (8 * 1024 * 1024)
-#define GUIDE "Need a ROM? <a href=\"https://www.redundantrobot.com/sheepshaver\">Redundant Robot's emulator guide</a> explains which one to use and where to find it."
+#define GUIDE "Need a ROM? <a href=\"https://www.redundantrobot.com/sheepshaver\">Redundant Robot's emulator guide</a> explains which one to use and where to find it. The <b>Performa ROM</b> works best."
 
 /* ---------------------------------------------------------------- building pages */
 
