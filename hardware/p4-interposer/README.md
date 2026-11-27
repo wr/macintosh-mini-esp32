@@ -1,6 +1,8 @@
 # P4 interposer
 
-A 52 × 63.7 mm, 2-layer KiCad 10 board that joins the Waveshare 2.8" DPI LCD to the Waveshare ESP32-P4-NANO-WIFI6-DB inside the Maclock, in place of the jumper wires in [docs/wiring.md](../../docs/wiring.md). It also carries a 5 V boost converter, so the clock's battery and its floppy-disk power switch run the P4 board the way they run the Pi.
+A 52 × 63.7 mm, 2-layer KiCad 10 board that joins the Waveshare 2.8" DPI LCD to the Waveshare ESP32-P4-NANO-WIFI6-DB inside the Maclock, in place of the jumper wires in [docs/wiring.md](../../docs/wiring.md). It also carries a 5 V boost converter, so the clock's battery and its floppy-disk power switch run the P4 board the way they run the Pi, and two small chips that read the clock's dial, buttons and battery over the P4 board's I2C bus. That leaves enough of the P4's pins for 15-bit colour.
+
+It needs firmware to match: the pin map below, the dial and buttons through the input chip, and the battery through the fuel gauge.
 
 It's the ESP32 counterpart of the Pi build's [GPIO interposer](https://github.com/wr/macintosh-mini/tree/main/maclock-interposer). Designed and checked on paper; not built yet.
 
@@ -13,17 +15,45 @@ It's the ESP32 counterpart of the Pi build's [GPIO interposer](https://github.co
 
 ## Connections
 
-The screen gets both sync lines and 10-bit colour, on the same GPIOs the firmware drives: VSYNC on GPIO 2, HSYNC on GPIO 26, pixel clock 47, data enable 48, backlight 46, red 3–5 on GPIO 27, 32, 33, green 2–5 on GPIO 22–25 and blue 3–5 on GPIO 3–5. The screen's other colour bits are tied to ground. J4 takes the P4 board's left header (P1, seen parts up with USB-C at the top) and J1 its right header (P2).
+The screen gets 15-bit colour (bits 1–5 of red, green and blue: 32,768 colours, the same as the Mac's Thousands mode) and both sync lines. Its lowest bit of each colour is tied to ground. That uses every spare pin on the P4 board's headers: GPIO 54 resets the radio chip, GPIO 53 switches the speaker on, and GPIO 37 and 38 carry the USB console. Each signal is on the P4 pin that routes best: the pins of the P4 board's lower header take the screen pins right opposite them, and the upper header's pins follow the screen pins' left-to-right order, so no lines cross. J4 takes the P4 board's left header (P1, seen parts up with USB-C at the top) and J1 its right header (P2).
+
+| Signal | Screen pin | P4 pin | GPIO |
+| --- | --- | --- | --- |
+| Pixel clock | 27 | P1-18 | 24 |
+| Data enable | 28 | P1-19 | 25 |
+| Horizontal sync | 5 | P1-11 | 5 |
+| Vertical sync | 3 | P1-7 | 23 |
+| Backlight | 12 | P2-9 | 3 |
+| Red 1 | 40 | P1-26 | 36 |
+| Red 2 | 15 | P2-11 | 2 |
+| Red 3 | 16 | P1-13 | 20 |
+| Red 4 | 18 | P2-15 | 47 |
+| Red 5 | 22 | P2-17 | 46 |
+| Green 1 | 33 | P1-23 | 32 |
+| Green 2 | 8 | P1-12 | 4 |
+| Green 3 | 10 | P2-6 | 0 |
+| Green 4 | 36 | P1-24 | 33 |
+| Green 5 | 11 | P2-8 | 1 |
+| Blue 1 | 29 | P1-21 | 26 |
+| Blue 2 | 31 | P1-22 | 27 |
+| Blue 3 | 26 | P1-16 | 22 |
+| Blue 4 | 24 | P1-15 | 21 |
+| Blue 5 | 21 | P2-16 | 48 |
+| Red 0, green 0, blue 0 | 38, 32, 7 | Ground | |
 
 | J2 pin | Silk | Goes to |
 | --- | --- | --- |
-| 1 | Dial B | GPIO 21 |
+| 1 | Dial B | U2 input P0 |
 | 2 | GND | Ground |
-| 3 | Dial A | GPIO 20 |
-| 4 | 5V | The clock's battery after its power switch, about 3.0–4.2 V, into the boost converter |
+| 3 | Dial A | U2 input P1 |
+| 4 | 5V | The clock's battery after its power switch, about 3.0–4.2 V, into the boost converter and U3 |
 | 5 | A+ | Not connected: the P4 board drives its own speaker |
-| 6 | SW2 | GPIO 36 |
-| 7 | SW1 | GPIO 6 |
+| 6 | SW2 | U2 input P2 |
+| 7 | SW1 | U2 input P3 |
+
+## Dial, buttons and battery
+
+U2, a TI TCA9554, reads the dial and both buttons through its own 100 kΩ pull-ups and pulls GPIO 6 low whenever one of them changes, so the firmware only reads it then. Its inputs take up to 5.5 V, so a cable plugged in one pin off can't damage it. U3, a Maxim MAX17048 fuel gauge, runs from the battery after the clock's power switch and reports its charge in percent as well as its voltage. Both share the P4 board's own I2C bus (GPIO 7 data, GPIO 8 clock) with its audio codec: the codec is at address 0x18, U2 at 0x20 and U3 at 0x36. Waveshare's schematic shows 2.2 kΩ pull-ups on the P4 board, so the interposer adds none.
 
 Pins 20 and 25 of the P4 board's left header, both ground, aren't connected on the interposer: the board's narrowest corner has no room for them. Ten other ground pins join the two boards.
 
@@ -51,6 +81,10 @@ Q1, Q2, R3 and R4 make a one-way switch (an ideal diode) between the converter a
 | Q2 | 1 | Dual PNP transistor, SOT-363 — JSCJ `MMDT3906` | [`C20534`](https://www.lcsc.com/product-detail/C20534.html) | P4 |
 | R3 | 1 | 10 kΩ 1% 0402 — UNI-ROYAL `0402WGF1002TCE` | [`C25744`](https://www.lcsc.com/product-detail/C25744.html) | P4 |
 | R4 | 1 | 51 kΩ 1% 0402 — UNI-ROYAL `0402WGF5102TCE` | [`C25794`](https://www.lcsc.com/product-detail/C25794.html) | P4 |
+| U2 | 1 | 8-bit I2C input/output expander, TSSOP-16 — TI `TCA9554PWR` | [`C477924`](https://www.lcsc.com/product-detail/C477924.html) | P4 |
+| U3 | 1 | 1-cell fuel gauge, TDFN-8 2 × 2 mm — Maxim `MAX17048G+T10` | [`C2682616`](https://www.lcsc.com/product-detail/C2682616.html) | P4 |
+| C6 | 1 | 100 nF 16 V X7R 0402 — Samsung `CL05B104KO5NNNC` | [`C1525`](https://www.lcsc.com/product-detail/C1525.html) | Screen |
+| C7 | 1 | 100 nF 16 V X7R 0402 — Samsung `CL05B104KO5NNNC` | [`C1525`](https://www.lcsc.com/product-detail/C1525.html) | P4 |
 
 Both sides carry parts, so order two-sided assembly; J2 and J4 are through-hole. Order blue solder mask and white silkscreen to match the Pi interposer. The schematic carries the same `MPN` and `LCSC` fields, so a BOM exported from it matches this table.
 

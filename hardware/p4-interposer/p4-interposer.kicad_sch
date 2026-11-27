@@ -5041,6 +5041,10 @@
 		(at 381 99.06)
 		(uuid "242102f5-4a82-46e2-80bb-cb091a77fd9d")
 	)
+	(no_connect
+		(at 299.72 172.72)
+		(uuid "aa9825e5-d804-4eee-8d2b-51e9c7830d8a")
+	)
 	(wire
 		(pts
 			(xy 66.04 58.42)
@@ -5854,16 +5858,6 @@
 		)
 		(uuid "48a0dbec-6159-4003-aa30-037aa1205c98")
 	)
-	(label "G0"
-		(at 83.82 190.5 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "4ff54946-f1de-44dd-870c-f8d61481ad80")
-	)
 	(label "G1"
 		(at 71.12 193.04 180)
 		(effects
@@ -6074,16 +6068,6 @@
 		)
 		(uuid "1d1c9f67-ecc1-45ff-8f13-baf8647ea5a6")
 	)
-	(label "R3"
-		(at 299.72 172.72 180)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right bottom)
-		)
-		(uuid "4cd129b0-c63e-4a8c-ae3e-2e31aa55509f")
-	)
 	(label "R4"
 		(at 299.72 175.26 180)
 		(effects
@@ -6144,76 +6128,6 @@
 		)
 		(uuid "bf4a022c-2cf4-4195-a75d-b4cd4b482741")
 	)
-	(label "B4"
-		(at 185.42 172.72 180)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right bottom)
-		)
-		(uuid "b8936014-5ea3-4191-a29d-ec995d4f09d5")
-	)
-	(label "B3"
-		(at 185.42 175.26 180)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right bottom)
-		)
-		(uuid "e0ff062c-24fb-46d2-89d7-068ebba1eeb5")
-	)
-	(label "PCLK"
-		(at 198.12 175.26 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "221d3209-e6fa-4a4c-ac1b-c05a745b96da")
-	)
-	(label "DE"
-		(at 198.12 177.8 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "5c4a92e0-f918-4838-8cea-0ba272e0b9a5")
-	)
-	(label "B1"
-		(at 185.42 180.34 180)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right bottom)
-		)
-		(uuid "ba83e310-536e-4066-bc96-58965f45cfc6")
-	)
-	(label "B2"
-		(at 185.42 182.88 180)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify right bottom)
-		)
-		(uuid "842664bf-beff-470a-89e9-234b25606e16")
-	)
-	(label "G0"
-		(at 198.12 182.88 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left bottom)
-		)
-		(uuid "f98f6bda-d647-4985-98a4-65aad3c5eeb6")
-	)
 	(label "G1"
 		(at 185.42 185.42 180)
 		(effects
@@ -6233,6 +6147,76 @@
 			(justify left bottom)
 		)
 		(uuid "4d931638-24a0-4394-ae90-5a0d052e6b31")
+	)
+	(label "R3"
+		(at 185.42 172.72 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "3b9b40eb-b9fe-4971-b5a7-e3ad1e44a6f7")
+	)
+	(label "B4"
+		(at 185.42 175.26 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "f969a847-7d90-4411-9a45-41d7f0b119c0")
+	)
+	(label "B3"
+		(at 198.12 175.26 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "351a7244-6f8c-47d6-9aae-d6852ac5f8e5")
+	)
+	(label "PCLK"
+		(at 198.12 177.8 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "c8fa56e6-0882-46fc-a5c7-5b72b722a757")
+	)
+	(label "DE"
+		(at 185.42 180.34 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "c06869a6-ab7d-4a88-8d96-bbe07247655a")
+	)
+	(label "B1"
+		(at 185.42 182.88 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right bottom)
+		)
+		(uuid "1da0149e-689d-4a75-a51a-e3f593f21d66")
+	)
+	(label "B2"
+		(at 198.12 182.88 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left bottom)
+		)
+		(uuid "d5ecd046-38ae-42ce-a178-332b44c8a103")
 	)
 	(symbol
 		(lib_id "p4-interposer:TPS61023DRL")
@@ -11383,6 +11367,67 @@
 			(project "p4-interposer"
 				(path "/1e0e6f98-9686-4c3c-81ab-b60b1f40db57"
 					(reference "#PWR053")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:GND")
+		(at 83.82 190.5 90)
+		(unit 1)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "23b6df2b-e2bc-41c8-99c3-dea78463691e")
+		(property "Reference" "#PWR054"
+			(at 90.17 190.5 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "GND"
+			(at 87.63 190.5 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 83.82 190.5 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 83.82 190.5 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Power symbol creates a global label with name \"GND\" , ground"
+			(at 83.82 190.5 0)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(instances
+			(project "p4-interposer"
+				(path "/1e0e6f98-9686-4c3c-81ab-b60b1f40db57"
+					(reference "#PWR054")
 					(unit 1)
 				)
 			)
