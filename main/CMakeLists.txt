@@ -9,6 +9,17 @@ if(gen_result)
     message(FATAL_ERROR "generating the 68k interpreter failed")
 endif()
 
+# The setup screen's Charcoal, Geneva and Trash, taken from Mac OS 8.1 itself
+# at build time so none of Apple's files are kept here (downloads the disk once)
+set(OS8 ${CMAKE_BINARY_DIR}/setup_os8)
+idf_build_get_property(python PYTHON)
+execute_process(
+    COMMAND ${python} ${CMAKE_CURRENT_LIST_DIR}/../tools/gen_setup_os8.py ${OS8}
+    RESULT_VARIABLE os8_result)
+if(os8_result)
+    message(FATAL_ERROR "taking the setup screen's fonts from Mac OS 8.1 failed")
+endif()
+
 set(OURS
     main_esp32.cpp
     timer_esp32.cpp
@@ -54,6 +65,7 @@ set(SLIRP_RENAMES "-Dip_input=slirp_ip_input;-Dicmp_input=slirp_icmp_input;-Dtcp
 idf_component_register(
     SRCS ${OURS} ${CORE} ${SLIRP}
     INCLUDE_DIRS . ${B2}/include ${B2}/uae_cpu ${GEN} ${B2}/slirp
+    PRIV_INCLUDE_DIRS ${OS8}
     REQUIRES esp_lcd esp_driver_ledc esp_driver_gpio esp_driver_sdmmc esp_driver_uart esp_driver_i2s esp_driver_i2c
              sdmmc fatfs vfs esp_timer esp_mm
              esp_wifi esp_netif esp_event nvs_flash

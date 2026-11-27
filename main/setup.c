@@ -24,6 +24,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -103,9 +104,11 @@ void setup_wait_for_card(void)
 {
 	if (board_card_init() != CARD_MISSING) return;
 	setup_screen_t s = {
-		.title = "Insert a card",
 		.icon = "card",
-		.lines = {"Put a microSD card in", "the slot on the back.", "", "Any card of 2 GB or", "more works."},
+		.title = "Insert an SD Card",
+		.text = "Put a microSD card in the slot on the back. Any card of 2 GB or more works.",
+		.download = SETUP_NONE,
+		.install = SETUP_NONE,
 	};
 	setup_screen_show(&s);
 	board_backlight(100);
@@ -141,7 +144,7 @@ static void disk_task(void *arg)
 
 /* ---------------------------------------------------------------- the screen */
 
-static char wifi_qr_text[80], url_text[40], line_buf[4][64];
+static char wifi_qr_text[80], url_text[40], addr_text[40], text_buf[256], clock_text[12];
 
 static void wifi_qr(const char *ssid)
 {
@@ -149,125 +152,160 @@ static void wifi_qr(const char *ssid)
 	snprintf(wifi_qr_text, sizeof(wifi_qr_text), "WIFI:T:nopass;S:%s;;", ssid);
 }
 
-static const char *disk_note(void)
+/* What every screen shares: no bars yet, the SD card on the desktop, the clock once it's known */
+static void screen_start(setup_screen_t *s)
 {
-	if (setup_state.disk_ok || !setup_state.disk_busy) return NULL;
-	if (disk_progress < 0) return "Getting Mac OS 8.1…";
-	snprintf(line_buf[3], sizeof(line_buf[3]), "Getting Mac OS 8.1… %d%%", disk_progress);
-	return line_buf[3];
+	memset(s, 0, sizeof(*s));
+	s->download = SETUP_NONE;
+	s->install = SETUP_NONE;
+	s->card = board_card_state() == CARD_OK;
+	if (net_clock_set()) {
+		time_t now = time(NULL);
+		struct tm tm;
+		localtime_r(&now, &tm);
+		int h = tm.tm_hour % 12;
+		snprintf(clock_text, sizeof(clock_text), "%d:%02d %s", h ? h : 12, tm.tm_min, tm.tm_hour < 12 ? "AM" : "PM");
+		s->clock = clock_text;
+	}
+}
+
+/* Mac OS 8.1 downloading in the background, shown at the window's bottom left */
+static int download_bar(void)
+{
+	if (setup_state.disk_ok || !setup_state.disk_busy) return SETUP_NONE;
+	return disk_progress;	/* -1 until the size is known */
+}
+
+static void page_box(setup_screen_t *s, const char *title)
+{
+	s->group = title;
+	s->qr = url_text;
+	s->rows[0].label = "Address:", s->rows[0].value = addr_text, s->rows[0].field = true;
+	s->download = download_bar();
 }
 
 /* Fill s for the current state. Returns false when setup is finished. */
 static bool screen_for(setup_screen_t *s, const char *hotspot_name, bool just_joined)
 {
-	memset(s, 0, sizeof(*s));
+	(void)just_joined;
+	screen_start(s);
 	const char *ip = net_ip();
-	if (ip) snprintf(url_text, sizeof(url_text), "http://%s/", ip);
+	if (ip) {
+		snprintf(url_text, sizeof(url_text), "http://%s/", ip);
+		snprintf(addr_text, sizeof(addr_text), "http://%s", ip);
+	}
 
 	if (setup_state.hotspot && !setup_state.joined) {
 		wifi_qr(hotspot_name);
-		snprintf(line_buf[0], sizeof(line_buf[0]), "**%s", hotspot_name);
+		s->icon = "wifi";
+		s->title = "Connect to Wi-Fi";
 		if (setup_state.joining) {
-			s->title = "Connecting…";
-			s->step = 1;
-			s->icon = "wifi";
-			snprintf(line_buf[1], sizeof(line_buf[1]), "**%s", setup_state.join_ssid);
-			s->lines[0] = "Joining", s->lines[1] = line_buf[1], s->lines[2] = "", s->lines[3] = "One moment…";
-		} else if (setup_state.join_error[0]) {
-			s->title = "Couldn't join";
-			s->step = 1;
-			s->qr = wifi_qr_text;
-			snprintf(line_buf[1], sizeof(line_buf[1]), "Couldn't join %s.", setup_state.join_ssid);
-			s->lines[0] = line_buf[1], s->lines[1] = "Check the password and", s->lines[2] = "join this network again:",
-			s->lines[3] = line_buf[0];
-		} else {
-			s->title = "Set up Wi-Fi";
-			s->step = 1;
-			s->qr = wifi_qr_text;
-			s->lines[0] = "Join this Wi-Fi network", s->lines[1] = "on your phone:", s->lines[2] = line_buf[0],
-			s->lines[3] = "", s->lines[4] = "or scan the code.";
+			snprintf(text_buf, sizeof(text_buf), "Joining “%s”…", setup_state.join_ssid);
+			s->text = text_buf;
+			return true;
 		}
+		if (setup_state.join_error[0]) {
+			snprintf(text_buf, sizeof(text_buf), "Couldn't join “%s”. %s Join this network on your phone and try again.",
+			         setup_state.join_ssid, setup_state.join_error);
+			s->text = text_buf;
+		} else {
+			s->text = "On your phone, join this Wi-Fi network, or scan the code.";
+		}
+		s->group = "Setup Network";
+		s->qr = wifi_qr_text;
+		s->rows[0].label = "Name:", s->rows[0].value = hotspot_name, s->rows[0].field = true;
+		s->rows[1].label = "Password:", s->rows[1].value = "None";
+		s->note = "The setup page opens on its own.";
 		return true;
 	}
 	if (!ip) {
-		s->title = "Looking for Wi-Fi…";
 		s->icon = "wifi";
-		s->lines[0] = "To use a different", s->lines[1] = "network, hold the left", s->lines[2] = "button for 10 seconds.";
+		s->title = "Connect to Wi-Fi";
+		s->text = "Looking for your Wi-Fi network… To use a different one, hold the left button for 10 seconds.";
 		return true;
 	}
-	snprintf(line_buf[0], sizeof(line_buf[0]), "**%.*s", (int)strlen(url_text) - 1, url_text);	/* without the last / */
 	if (board_card_state() == CARD_UNUSABLE && !setup_state.erase_declined) {
-		s->title = "Set up the card";
-		s->qr = url_text;
-		s->lines[0] = "This card can't be used", s->lines[1] = "as it is.", s->lines[2] = "",
-		s->lines[3] = "Scan the code, or open", s->lines[4] = line_buf[0], s->lines[5] = "on a computer.";
+		s->icon = "card";
+		s->title = "Set Up the SD Card";
+		s->text = "This card can't be used as it is. On a phone or computer, scan the code or open this address.";
+		page_box(s, "Setup Page");
 		return true;
 	}
 	if (!setup_state.rom_ok) {
+		s->icon = "rom";
 		s->title = "Add a ROM";
-		s->step = 2;
-		s->qr = url_text;
-		s->note = disk_note();
-		int i = 0;
-		if (just_joined) s->lines[i++] = "++Wi-Fi connected.", s->lines[i++] = "";
-		s->lines[i++] = "Scan the code, or open", s->lines[i++] = line_buf[0], s->lines[i++] = "on a computer.";
+		s->text = "On a phone or computer, scan the code or open this address.";
+		page_box(s, "ROM Page");
+		s->note = "Upload a ROM file, or paste a link to one.";
 		return true;
 	}
 	if (setup_state.settings_needed && !setup_state.settings_done) {
-		s->title = "Choose settings";
-		s->qr = url_text;
-		s->note = disk_note();
-		s->lines[0] = "++Got the ROM.", s->lines[1] = "", s->lines[2] = "Pick a startup chime",
-		s->lines[3] = "on your phone, or open", s->lines[4] = line_buf[0];
+		s->icon = "sound";
+		s->title = "Choose Settings";
+		s->text = "Pick a startup chime and time zone on your phone, or open this address on a computer.";
+		page_box(s, "Settings Page");
 		return true;
 	}
+	s->icon = "cd";
+	s->title = "Install Mac OS 8.1";
 	if (!setup_state.disk_ok) {
-		s->title = "Getting Mac OS 8.1";
-		s->icon = "check";
-		s->lines[0] = "Got the ROM.", s->lines[1] = "";
+		s->text = "Copying Mac OS 8.1 to the SD card. The Mac starts up when it's done.";
 		if (setup_state.disk_error[0] && !setup_state.disk_busy) {
-			s->lines[2] = setup_state.disk_error;
+			s->status = setup_state.disk_error;
+			s->install = 0;
 		} else if (disk_progress >= 0) {
-			snprintf(line_buf[1], sizeof(line_buf[1]), "%d%% downloaded.", disk_progress);
-			s->lines[2] = line_buf[1], s->lines[3] = "You can put your", s->lines[4] = "phone away.";
+			s->status = "Writing Mac OS 8.1…";
+			s->install = disk_progress;
 		} else {
-			s->lines[2] = "Starting the download…";
+			s->status = "Starting the download…";
+			s->install = -1;
 		}
 		return true;
 	}
-	s->title = "Starting up…";
-	s->icon = "check";
-	s->lines[0] = "All set.", s->lines[1] = "Listen for the chime!";
+	s->text = "All set. The Mac is starting up.";
+	s->status = "Done.";
+	s->install = 100;
 	return false;
 }
 
 static bool same_screen(const setup_screen_t *a, const setup_screen_t *b)
 {
 #define SAME(x, y) ((x) == (y) || ((x) && (y) && strcmp((x), (y)) == 0))
-	if (!SAME(a->title, b->title) || a->step != b->step || !SAME(a->icon, b->icon) || !SAME(a->qr, b->qr) ||
-	    !SAME(a->note, b->note))
+	if (!SAME(a->icon, b->icon) || !SAME(a->title, b->title) || !SAME(a->text, b->text) || !SAME(a->group, b->group) ||
+	    !SAME(a->qr, b->qr) || !SAME(a->note, b->note) || !SAME(a->status, b->status) || !SAME(a->clock, b->clock) ||
+	    a->download != b->download || a->install != b->install || a->card != b->card)
 		return false;
-	for (int i = 0; i < SETUP_SCREEN_LINES; i++)
-		if (!SAME(a->lines[i], b->lines[i])) return false;
+	for (int i = 0; i < SETUP_SCREEN_ROWS; i++)
+		if (!SAME(a->rows[i].label, b->rows[i].label) || !SAME(a->rows[i].value, b->rows[i].value) ||
+		    a->rows[i].field != b->rows[i].field)
+			return false;
 	return true;
 }
 
 /* Strings the screen points at change in place, so compare copies */
 typedef struct {
-	char title[48], icon[8], qr[80], note[64], lines[SETUP_SCREEN_LINES][64];
+	char icon[8], title[48], text[256], group[32], qr[80], note[96], status[120], clock[12];
+	char label[SETUP_SCREEN_ROWS][24], value[SETUP_SCREEN_ROWS][64];
 	setup_screen_t s;
 } screen_copy_t;
 
 static void copy_screen(screen_copy_t *c, const setup_screen_t *s)
 {
 	memset(c, 0, sizeof(*c));
-	c->s.step = s->step;
-#define COPY(field, buf) if (s->field) { strlcpy(buf, s->field, sizeof(buf)); c->s.field = buf; }
-	COPY(title, c->title);
+	c->s = *s;
+#define COPY(field, buf) c->s.field = NULL; if (s->field) { strlcpy(buf, s->field, sizeof(buf)); c->s.field = buf; }
 	COPY(icon, c->icon);
+	COPY(title, c->title);
+	COPY(text, c->text);
+	COPY(group, c->group);
 	COPY(qr, c->qr);
 	COPY(note, c->note);
-	for (int i = 0; i < SETUP_SCREEN_LINES; i++) COPY(lines[i], c->lines[i]);
+	COPY(status, c->status);
+	COPY(clock, c->clock);
+	for (int i = 0; i < SETUP_SCREEN_ROWS; i++) {
+		COPY(rows[i].label, c->label[i]);
+		COPY(rows[i].value, c->value[i]);
+	}
 }
 
 /* ---------------------------------------------------------------- the whole thing */
@@ -280,7 +318,10 @@ void setup_run(bool forced)
 	setup_state.disk_ok = disk_present();
 	bool need_wifi = forced || !net_has_saved_network();
 	setup_web_start();	/* the settings page stays up while the Mac runs */
-	if (!need_wifi && card == CARD_OK && setup_state.rom_ok && setup_state.disk_ok) return;
+	if (!need_wifi && card == CARD_OK && setup_state.rom_ok && setup_state.disk_ok) {
+		setup_screen_done();	/* drawn only if the card was missing */
+		return;
+	}
 
 	ESP_LOGI(TAG, "setup: %s%s%s%s", need_wifi ? "Wi-Fi, " : "", card != CARD_OK ? "card, " : "",
 	         setup_state.rom_ok ? "" : "ROM, ", setup_state.disk_ok ? "" : "Mac OS 8.1");
@@ -288,7 +329,9 @@ void setup_run(bool forced)
 	board_backlight(100);
 	char hotspot_name[33];
 	net_hotspot_name(hotspot_name, sizeof(hotspot_name));
-	setup_screen_t s = {.title = "Wi-Fi setup", .icon = "wifi", .lines = {"One moment…"}};
+	setup_screen_t s;
+	screen_start(&s);
+	s.icon = "wifi", s.title = "Connect to Wi-Fi", s.text = "One moment…";
 	setup_screen_show(&s);
 	if (!net_wait_ready(15000)) ESP_LOGE(TAG, "no radio: setup can't go on");
 
@@ -350,6 +393,7 @@ void setup_run(bool forced)
 		vTaskDelay(pdMS_TO_TICKS(250));
 	}
 	vTaskDelay(pdMS_TO_TICKS(2000));
+	setup_screen_done();
 	setup_state.active = false;
 	ESP_LOGI(TAG, "setup done; starting the Mac");
 }
