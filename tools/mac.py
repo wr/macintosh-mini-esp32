@@ -21,6 +21,7 @@ import argparse
 import base64
 import fcntl
 import glob
+import re
 import struct
 import sys
 import termios
@@ -246,6 +247,22 @@ def main():
             buf += port.read(4096)
         line = [l for l in buf.split(b"\n") if l.startswith(b"@NET")]
         print(line[0][5:].decode() if line else "No answer.")
+    elif a.cmd == "chime":
+        # The board may download the chosen chime first, and answers once it has
+        # played; the answer can land in the middle of a log line
+        port.reset_input_buffer()
+        port.write(b"chime\n")
+        end = time.time() + 120
+        buf = b""
+        while time.time() < end:
+            buf += port.read(256)
+            done = re.search(rb"@(OK|ERR) ?([^\r\n]*)\r?\n", buf)
+            if done:
+                if done.group(1) == b"ERR":
+                    sys.exit(done.group(2).decode(errors="replace"))
+                break
+        else:
+            sys.exit("The board didn't answer.")
     elif a.cmd == "log":
         end = time.time() + a.seconds
         while time.time() < end:

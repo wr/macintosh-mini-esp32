@@ -5,12 +5,14 @@
  */
 #pragma once
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 void audio_board_init(void);
-void audio_play_chime(const char *path);
+bool audio_play_chime(const char *path);	/* false if it couldn't play it */
 
 #ifdef __cplusplus
 }

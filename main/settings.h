@@ -31,8 +31,11 @@ bool settings_save(const settings_t *s);	/* also applies the time zone and dimmi
 const char *settings_tz_rule(const char *tz_name);	/* POSIX rule, or NULL if unknown */
 bool settings_set_timezone(const char *tz_name);	/* the phone's zone, before settings are saved */
 
-/* The chime to play at start-up, or NULL for none. Fetches it if it isn't on the card. */
-const char *settings_chime_path(char *path, size_t size, bool fetch);
+/* The chime to play at start-up: the chosen one, or the card's own chime.wav if
+ * settings were never saved. If the chosen chime isn't on the card, wait
+ * downloads it now (NULL and why if that can't be done); otherwise it downloads
+ * in the background once Wi-Fi is up, for the next start, and this returns NULL. */
+const char *settings_chime_path(char *path, size_t size, bool wait, char *why, size_t why_size);
 bool settings_fetch_chime(const char *file, char *why, size_t why_size);
 
 void settings_start_dimmer(void);	/* dims and brightens on schedule */
