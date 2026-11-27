@@ -290,7 +290,7 @@ extern "C" void app_main(void)
 	settings_start_dimmer();
 
 	char chime[96];
-	if (settings_chime_path(chime, sizeof(chime), false)) audio_play_chime(chime);
+	if (settings_chime_path(chime, sizeof(chime), false, NULL, 0)) audio_play_chime(chime);
 
 	int argc = 0;
 	char **argv = NULL;

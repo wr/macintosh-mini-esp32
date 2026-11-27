@@ -138,12 +138,13 @@ void audio_set_speaker_volume(uint32 vol) { speaker_volume = clamp_volume(vol); 
 static uint32 le32(const uint8 *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32)p[3] << 24; }
 static uint16 le16(const uint8 *p) { return (uint16)(p[0] | p[1] << 8); }
 
-/* Play a 16-bit PCM WAV (mono or stereo, about 22 kHz) from the card, if there is one. */
-void audio_play_chime(const char *path)
+/* Play a 16-bit PCM WAV (mono or stereo, about 22 kHz) from the card. False if it couldn't. */
+bool audio_play_chime(const char *path)
 {
-	if (!speaker_ok) return;
+	if (!speaker_ok) return false;
 	FILE *f = fopen(path, "rb");
-	if (!f) return;
+	if (!f) return false;
+	bool played = false;
 	uint8 hdr[12];
 	int channels = 0, bits = 0;
 	uint32 rate = 0;
@@ -182,6 +183,7 @@ void audio_play_chime(const char *path)
 					for (int k = 0; k < repeat && o < 1024; k++, o++) out[2 * o] = l, out[2 * o + 1] = r;
 				}
 				board_audio_write(out, o);
+				played = true;
 			}
 			goto done;
 		} else {
@@ -190,6 +192,7 @@ void audio_play_chime(const char *path)
 	}
 done:
 	fclose(f);
+	return played;
 }
 
 void audio_board_init(void)

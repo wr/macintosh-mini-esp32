@@ -15,7 +15,9 @@
 #include "tz_zones.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/lock.h>
 #include <sys/stat.h>
 #include <time.h>
 
@@ -111,8 +113,17 @@ static void chime_file(char *path, size_t size, const char *file)
 	snprintf(path, size, "%s/chimes/%s.wav", BOARD_CARD_DIR, file);
 }
 
+static bool on_card(const char *path)
+{
+	struct stat st;
+	return stat(path, &st) == 0 && st.st_size > 44;	/* more than a WAV header */
+}
+
 bool settings_fetch_chime(const char *file, char *why, size_t why_size)
 {
+	/* The settings page, the USB link and the start-up fetch can all ask at
+	 * once; one download at a time, and the rest find the file on the card */
+	static _lock_t lock;
 	bool known = false;
 	for (int i = 0; settings_chimes[i].name; i++) known |= strcmp(settings_chimes[i].file, file) == 0;
 	if (!known) {
@@ -121,28 +132,61 @@ bool settings_fetch_chime(const char *file, char *why, size_t why_size)
 	}
 	char path[96], url[160];
 	chime_file(path, sizeof(path), file);
-	struct stat st;
-	if (stat(path, &st) == 0 && st.st_size > 44) return true;
-	mkdir(BOARD_CARD_DIR "/chimes", 0755);
-	snprintf(url, sizeof(url), CHIME_URL "%s.wav", file);
-	return download_to_file(url, path, why, why_size);
+	_lock_acquire(&lock);
+	bool ok = on_card(path);
+	if (!ok) {
+		mkdir(BOARD_CARD_DIR "/chimes", 0755);
+		snprintf(url, sizeof(url), CHIME_URL "%s.wav", file);
+		ok = download_to_file(url, path, why, why_size);
+	}
+	_lock_release(&lock);
+	return ok;
 }
 
-const char *settings_chime_path(char *path, size_t size, bool fetch)
+static void fetch_task(void *arg)
 {
+	/* Give the radio up to ten minutes to join */
+	char *file = (char *)arg, why[120] = "";
+	for (int i = 0; i < 120 && !net_connected(); i++) vTaskDelay(pdMS_TO_TICKS(5000));
+	if (!net_connected()) ESP_LOGW(TAG, "%s.wav: no Wi-Fi to download it", file);
+	else if (settings_fetch_chime(file, why, sizeof(why))) ESP_LOGI(TAG, "%s.wav downloaded; it plays from the next start", file);
+	else ESP_LOGW(TAG, "%s.wav didn't download: %s", file, why);
+	free(file);
+	vTaskDelete(NULL);
+}
+
+const char *settings_chime_path(char *path, size_t size, bool wait, char *why, size_t why_size)
+{
+	char none[1];
+	if (!why) why = none, why_size = sizeof(none);
+	why[0] = 0;
 	settings_t s;
 	settings_load(&s);
-	struct stat st;
 	if (!s.saved) {
 		/* Cards set up by hand before there were settings: play their chime.wav */
 		snprintf(path, size, "%s/chime.wav", BOARD_CARD_DIR);
-		if (stat(path, &st) == 0) return path;
+		if (on_card(path)) return path;
 	}
-	if (!s.chime[0]) return NULL;
+	if (!s.chime[0]) {
+		snprintf(why, why_size, "No startup chime is chosen.");
+		return NULL;
+	}
 	chime_file(path, size, s.chime);
-	if (stat(path, &st) == 0) return path;
-	char why[80];
-	if (fetch && net_connected() && settings_fetch_chime(s.chime, why, sizeof(why))) return path;
+	if (on_card(path)) return path;
+	if (wait) {
+		char got[120] = "";
+		if (!net_connected()) snprintf(why, why_size, "%s isn't on the card and there's no Wi-Fi to download it.", path);
+		else if (settings_fetch_chime(s.chime, got, sizeof(got))) return path;
+		else snprintf(why, why_size, "%s didn't download: %s", path, got);
+		return NULL;
+	}
+	if (!net_has_saved_network()) {
+		ESP_LOGW(TAG, "startup chime %s isn't on the card, and there's no Wi-Fi to download it", path);
+		return NULL;
+	}
+	ESP_LOGW(TAG, "startup chime %s isn't on the card; downloading it for the next start", path);
+	char *file = strdup(s.chime);
+	if (!file || xTaskCreatePinnedToCore(fetch_task, "chime", 12288, file, 2, NULL, 0) != pdPASS) free(file);
 	return NULL;
 }
 
