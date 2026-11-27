@@ -33,7 +33,7 @@ idf.py set-target esp32p4
 idf.py -p /dev/cu.usbmodem* flash
 ```
 
-The build compiles the 68k interpreter from Basilisk II's sources, which takes a few minutes the first time.
+The build compiles the 68k interpreter from Basilisk II's sources, which takes a few minutes the first time. It also downloads the same Mac OS 8.1 disk the Mini uses (52 MB, kept in `~/.cache/macintosh-mini-esp32`) to take the setup screen's fonts and Trash icon from it, so the first build needs an internet connection. It also installs [freetype-py](https://pypi.org/project/freetype-py/) into the build folder if your Python doesn't have it.
 
 ## Talking to it over USB
 
@@ -46,4 +46,4 @@ python3 tools/mac.py click 20 10
 
 ## Licence
 
-GPL-2.0-or-later, like Basilisk II. Basilisk II itself is in `third_party/macemu` as a git submodule. The setup screen's font is drawn from Terminus Font, under the SIL Open Font License (`LICENSES/OFL-1.1.txt`). The interposer in `hardware/` is CERN-OHL-S-2.0.
+GPL-2.0-or-later, like Basilisk II. Basilisk II itself is in `third_party/macemu` as a git submodule. The setup screen's Charcoal and Geneva fonts and its Trash icon are Apple's, from Mac OS 8.1; they aren't in this repository and are read from the Mac OS 8.1 disk at build time. The interposer in `hardware/` is CERN-OHL-S-2.0.

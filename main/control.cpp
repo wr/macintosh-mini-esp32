@@ -14,7 +14,8 @@
  *   keydown N / keyup N
  *   type TEXT         type text on a US keyboard
  *   cmd X             press Command-X
- *   chime             play chime.wav from the card
+ *   chime             play the startup chime, downloading the chosen one if it
+ *                     isn't on the card; "@ERR why" if there's nothing to play
  *   bars              60 s of colour stripes on the screen, one per colour wire
  *   wirecheck         which screen wires land on ground or a supply (restarts)
  *   press 1|2|3       act as if SW1 (shut down) or SW2 (restart) was pressed, or SW2 held 10 s (setup)
@@ -40,6 +41,7 @@
 #include "net.h"
 #include "board_controls.h"
 #include "downloads.h"
+#include "settings.h"
 #include <unistd.h>
 #include "esp_timer.h"
 
@@ -269,6 +271,20 @@ static void radio(char *args)
 	else out("@ERR radio\n", 11);
 }
 
+static volatile bool chime_playing;	/* one chime at a time: the player's buffers are shared */
+
+static void chime_task(void *arg)
+{
+	char path[96], why[200], reply[220];
+	int n = 0;
+	if (!settings_chime_path(path, sizeof(path), true, why, sizeof(why))) n = snprintf(reply, sizeof(reply), "@ERR %s\n", why);
+	else if (!audio_play_chime(path)) n = snprintf(reply, sizeof(reply), "@ERR %s didn't play\n", path);
+	else n = snprintf(reply, sizeof(reply), "@OK\n");
+	out(reply, n < (int)sizeof(reply) ? n : (int)sizeof(reply) - 1);
+	chime_playing = false;
+	vTaskDelete(NULL);
+}
+
 static void handle(char *line)
 {
 	int a, b;
@@ -330,7 +346,20 @@ static void handle(char *line)
 	}
 	else if (strcmp(line, "pintest on") == 0) board_controls_pin_test(true);
 	else if (strcmp(line, "pintest off") == 0) board_controls_pin_test(false);
-	else if (strcmp(line, "chime") == 0) audio_play_chime(BOARD_CARD_DIR "/chime.wav");
+	else if (strcmp(line, "chime") == 0) {
+		/* Downloading the chime takes more stack than this task has; the new task answers.
+		 * HTTPS needs about as much as the settings page's server gives it. */
+		if (chime_playing) {
+			out("@ERR a chime is already playing\n", 32);
+			return;
+		}
+		chime_playing = true;
+		if (xTaskCreatePinnedToCore(chime_task, "chime", 12288, NULL, 5, NULL, 0) != pdPASS) {
+			chime_playing = false;
+			out("@ERR no memory\n", 15);
+		}
+		return;
+	}
 	else if (strcmp(line, "bars") == 0) {
 		/* Twelve stripes, top to bottom on the Mac's screen: black, white, then each
 		 * wired colour line on its own (R5 R4 R3, G5 G4 G3 G2, B5 B4 B3). 60 s. */
