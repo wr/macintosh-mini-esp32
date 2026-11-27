@@ -279,40 +279,67 @@ static Boolean Covered(const Rect *r)
 
 /* ---------------------------------------------------------------- drawing */
 
+/* The bar's background over r, which covers it down to, not including, its
+ * black line. Normally it's copied from the column just left of r, so it
+ * matches the bar exactly: in 256 colours the bar's darker bottom row is a
+ * grey that asking for its colour doesn't get. Highlighted, it's blue. */
+static void PaintBar(const Rect *r, Boolean hilite)
+{
+	CGrafPtr wm;
+	BitMap *screen;
+	Rect band = *r;
+	if (!hilite) {
+		GetCWMgrPort(&wm);
+		screen = (BitMap *)&((GrafPtr)wm)->portBits;
+		band.left = r->left - 1;
+		band.right = r->left;
+		RGBForeColor((RGBColor *)&kBlack);	/* or CopyBits tints what it copies */
+		RGBBackColor((RGBColor *)&kWhite);
+		CopyBits(screen, screen, &band, r, srcCopy, NULL);
+		return;
+	}
+	band.bottom = r->top + 1;
+	RGBForeColor((RGBColor *)&kHiliteTop);
+	PaintRect(&band);
+	band.top = r->top + 1;
+	band.bottom = r->bottom - 1;
+	RGBForeColor((RGBColor *)&kHiliteColor);
+	PaintRect(&band);
+	band.top = r->bottom - 1;
+	band.bottom = r->bottom;
+	RGBForeColor((RGBColor *)&kHiliteBottom);
+	PaintRect(&band);
+}
+
+static void DrawLine(short h1, short v1, short h2, short v2)
+{
+	MoveTo(h1, v1);
+	LineTo(h2, v2);
+}
+
 static void DrawItem(const Rect *r, Boolean hilite)
 {
 	CGrafPtr wm;
 	short barHeight = LMGetMBarHeight(), mid = barHeight / 2, x = r->left + kPad, fill, baseline, i, bars = Bars();
+	short top = mid - 5, bottom = mid + 4;
 	const RGBColor *ink = hilite ? &kWhite : &kBlack, *faint = hilite ? &kHiliteTop : &kFaint;
-	Rect body, nub, level, dst, src, band;
+	Rect nub, level, dst, src;
 	unsigned char pct[8];
 	FontInfo fi;
 	BitMap bits;
 
-	/* r covers the bar down to, not including, its black line */
 	GetCWMgrPort(&wm);
-	band = *r;
-	band.top = r->top + 1;
-	band.bottom = r->bottom - 1;
-	RGBForeColor((RGBColor *)(hilite ? &kHiliteColor : &kBarColor));
-	PaintRect(&band);
-	if (hilite) {
-		band.top = r->top;
-		band.bottom = r->top + 1;
-		RGBForeColor((RGBColor *)&kHiliteTop);
-		PaintRect(&band);
-		band.top = r->bottom - 1;
-		band.bottom = r->bottom;
-		RGBForeColor((RGBColor *)&kHiliteBottom);
-		PaintRect(&band);
-	}
+	PaintBar(r, hilite);
 	RGBForeColor((RGBColor *)ink);
 	RGBBackColor((RGBColor *)(hilite ? &kHiliteColor : &kBarColor));
 
 	if (gState.flags & kHasBattery) {
-		/* A 17 x 10 body, a nub, and the charge inside */
-		SetRect(&body, x, mid - 5, x + 17, mid + 5);
-		FrameRect(&body);
+		/* A 17 x 10 body with its corner pixels left out, a nub, and the
+		 * charge inside */
+		DrawLine(x + 1, top, x + 15, top);
+		DrawLine(x + 1, bottom, x + 15, bottom);
+		DrawLine(x, top + 1, x, bottom - 1);
+		DrawLine(x + 16, top + 1, x + 16, bottom - 1);
 		SetRect(&nub, x + 17, mid - 2, x + 19, mid + 2);
 		PaintRect(&nub);
 		fill = (13 * gState.battery + 50) / 100;
@@ -321,7 +348,7 @@ static void DrawItem(const Rect *r, Boolean hilite)
 		SetRect(&level, x + 2, mid - 3, x + 2 + fill, mid + 3);
 		PaintRect(&level);
 		gProbe.h = x;
-		gProbe.v = mid - 5;
+		gProbe.v = mid;
 		x += 20 + 3;
 
 		PercentText(pct);
@@ -332,14 +359,15 @@ static void DrawItem(const Rect *r, Boolean hilite)
 		x += StringWidth(pct) + 9;
 	} else {
 		gProbe.h = x + 7;	/* the Wi-Fi dot */
-		gProbe.v = mid + 4;
+		gProbe.v = mid + 3;
 	}
 
-	/* The dot, then an arc for each bar of signal; the rest faint */
+	/* The dot, then an arc for each bar of signal; the rest faint. Centred on
+	 * the text: the top arc a row above its capitals, the dot a row below. */
 	bits.rowBytes = 2;
 	SetRect(&bits.bounds, 0, 0, 15, 11);
 	src = bits.bounds;
-	SetRect(&dst, x, mid - 5, x + 15, mid + 6);
+	SetRect(&dst, x, mid - 6, x + 15, mid + 5);
 	for (i = 0; i < 4; i++) {
 		RGBForeColor((RGBColor *)((gState.flags & kWiFi) && i <= bars ? ink : faint));
 		bits.baseAddr = (Ptr)kWiFiBits[i];
@@ -389,11 +417,8 @@ static void DrawStatus(Boolean hilite)
 		/* Narrower than before (99% after 100%): clear what's left of the old one */
 		if (wasShown && old.left < r.left && old.right == r.right) {
 			old.right = r.left;
-			old.top++;
-			old.bottom--;
 			ClipRect(&old);
-			RGBForeColor((RGBColor *)&kBarColor);
-			PaintRect(&old);
+			PaintBar(&old, false);
 		}
 		gRect = r;
 		ClipRect(&r);
