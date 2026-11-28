@@ -36,7 +36,9 @@
 #include "usb_input.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -79,10 +81,15 @@ extern void mac_key(int code, bool down);
 enum { SAY_NOTHING, SAY_USING, SAY_WATCHING, SAY_TAKEN, SAY_STILL_HERE };
 static const char *const say_text[] = {"", "using", "watching", "taken", "."};
 
+/* A page is known by its connection's session context (a token the server
+ * frees when the connection closes), not by its socket number, which the
+ * next connection can reuse. */
 typedef struct {
-	int fd;				/* -1: free */
+	int fd;
+	void *token;			/* NULL: free */
 	volatile bool fresh;		/* new: send everything */
 	volatile uint8_t say;		/* a text message waiting */
+	bool closing;			/* a send failed; the server is closing it */
 	uint32_t pending[WEB_SCREEN_ROW_WORDS];
 	uint32_t palette_version;
 	int bits, row_bytes;
@@ -90,7 +97,7 @@ typedef struct {
 } page_t;
 
 static page_t pages[MAX_PAGES];
-static int user_fd = -1;		/* the page using the Mac */
+static void *user_token;		/* the page using the Mac */
 static SemaphoreHandle_t lock;
 static httpd_handle_t server;
 static TaskHandle_t task;
@@ -139,7 +146,13 @@ static void pump_later(void *arg)
 static void button(bool down)
 {
 	bool last = queue_len ? queued[queue_len - 1] : button_down;
-	if (down == last || queue_len == (int)(sizeof(queued) / sizeof(queued[0]))) return;
+	if (down == last) return;
+	if (queue_len == (int)(sizeof(queued) / sizeof(queued[0]))) {
+		/* Full of quick clicks: drop the last press rather than this release,
+		 * so the button never stays down */
+		if (!down) queue_len--;
+		return;
+	}
 	queued[queue_len++] = down;
 	pump();
 }
@@ -185,64 +198,79 @@ static void type_char(char c)
 
 /* ---------------------------------------------------------------- pages */
 
-static page_t *find_page(int fd)
+static page_t *find_page(void *token)
 {
 	for (int i = 0; i < MAX_PAGES; i++) {
-		if (pages[i].fd == fd) return &pages[i];
+		if (pages[i].token == token) return &pages[i];
 	}
 	return NULL;
 }
 
-static bool add_page(int fd)
+/* The server frees a page's token when its connection closes (httpd task) */
+static void on_closed(void *token)
 {
 	xSemaphoreTake(lock, portMAX_DELAY);
-	page_t *p = find_page(fd);
-	if (!p) p = find_page(-1);
+	page_t *p = find_page(token);
+	if (p) p->token = NULL;
+	if (user_token == token) {
+		let_go();
+		user_token = NULL;
+	}
+	xSemaphoreGive(lock);
+	free(token);
+}
+
+/* A new page: the server calls this once the connection is a WebSocket
+ * (it doesn't call the handler below for the handshake) */
+static esp_err_t on_open(httpd_req_t *req)
+{
+	void *token = malloc(1);
+	if (!token) return ESP_ERR_NO_MEM;
+	xSemaphoreTake(lock, portMAX_DELAY);
+	page_t *p = find_page(NULL);
 	if (p) {
-		p->fd = fd;
+		p->fd = httpd_req_to_sockfd(req);
+		p->token = token;
 		p->fresh = true;
+		p->closing = false;
 		p->say = SAY_WATCHING;
 		p->next_at = 0;
 	}
 	xSemaphoreGive(lock);
-	if (p) xTaskNotifyGive(task);
-	else ESP_LOGW(TAG, "too many pages open");
-	return p != NULL;
-}
-
-static void drop_page(int fd)
-{
-	xSemaphoreTake(lock, portMAX_DELAY);
-	page_t *p = find_page(fd);
-	if (p) p->fd = -1;
-	if (user_fd == fd) {
-		let_go();
-		user_fd = -1;
+	if (!p) {
+		ESP_LOGW(TAG, "too many pages open");
+		free(token);
+		return ESP_FAIL;
 	}
-	xSemaphoreGive(lock);
+	req->sess_ctx = token;	/* the server keeps it with the connection */
+	req->free_ctx = on_closed;
+	xTaskNotifyGive(task);
+	return ESP_OK;
 }
 
-static void command(int fd, const char *s)
+static void command(void *token, const char *s)
 {
 	int a, b;
 	xSemaphoreTake(lock, portMAX_DELAY);
+	page_t *p = token ? find_page(token) : NULL;
+	if (!p) {
+		xSemaphoreGive(lock);
+		return;
+	}
 	if (strcmp(s, "use") == 0) {
-		if (user_fd != fd) {
-			page_t *was = user_fd >= 0 ? find_page(user_fd) : NULL;
+		if (user_token != token) {
+			page_t *was = user_token ? find_page(user_token) : NULL;
 			if (was) was->say = SAY_TAKEN;
 			let_go();
-			user_fd = fd;
+			user_token = token;
 		}
-		page_t *p = find_page(fd);
-		if (p) {
-			p->say = SAY_USING;
-			p->next_at = 0;
-		}
+		p->say = SAY_USING;
+		p->next_at = 0;
 		xSemaphoreGive(lock);
 		xTaskNotifyGive(task);
 		return;
 	}
-	if (fd != user_fd) {	/* watching pages can't drive */
+	if (token != user_token) {	/* watching pages can't drive */
 		xSemaphoreGive(lock);
 		return;
 	}
@@ -266,34 +294,67 @@ static void command(int fd, const char *s)
 	xSemaphoreGive(lock);
 }
 
-/* A new page: the server calls this once the connection is a WebSocket
- * (it doesn't call the handler below for the handshake) */
-static esp_err_t on_open(httpd_req_t *req)
-{
-	return add_page(httpd_req_to_sockfd(req)) ? ESP_OK : ESP_FAIL;
-}
-
 static esp_err_t on_ws(httpd_req_t *req)
 {
-	int fd = httpd_req_to_sockfd(req);
 	if (req->method == HTTP_GET) return ESP_OK;
 	httpd_ws_frame_t f = {0};
 	esp_err_t err = httpd_ws_recv_frame(req, &f, 0);	/* just the length */
 	if (err != ESP_OK) return err;
 	char text[64];
-	uint8_t *buf = f.len < sizeof(text) ? (uint8_t *)text : malloc(f.len + 1);
-	if (!buf) return ESP_ERR_NO_MEM;
-	f.payload = buf;
+	if (f.len >= sizeof(text)) return ESP_FAIL;	/* pages only send short commands */
+	f.payload = (uint8_t *)text;
 	err = f.len ? httpd_ws_recv_frame(req, &f, f.len) : ESP_OK;
-	if (err == ESP_OK && f.type == HTTPD_WS_TYPE_TEXT && buf == (uint8_t *)text) {
+	if (err == ESP_OK && f.type == HTTPD_WS_TYPE_TEXT) {
 		text[f.len] = 0;
-		command(fd, text);
+		command(req->sess_ctx, text);
 	}
-	if (buf != (uint8_t *)text) free(buf);
 	return err;
 }
 
 /* ---------------------------------------------------------------- sending */
+
+/* Sends run in the server's task, as its WebSocket functions want. There the
+ * connection is checked to still be this page's, and to have room: a page
+ * that stopped reading (a phone gone to sleep) is skipped, not waited for. */
+enum { SENT, BUSY, GONE };
+
+static struct {
+	int fd;
+	void *token;
+	httpd_ws_frame_t frame;
+	int result;
+	SemaphoreHandle_t done;
+} job;
+
+static void send_in_server(void *arg)
+{
+	if (httpd_sess_get_ctx(server, job.fd) != job.token || httpd_ws_get_fd_info(server, job.fd) != HTTPD_WS_CLIENT_WEBSOCKET) {
+		job.result = GONE;
+	} else {
+		fd_set w;
+		FD_ZERO(&w);
+		FD_SET(job.fd, &w);
+		struct timeval now = {0, 0};
+		if (select(job.fd + 1, NULL, &w, NULL, &now) <= 0) job.result = BUSY;
+		else if (httpd_ws_send_frame_async(server, job.fd, &job.frame) == ESP_OK) job.result = SENT;
+		else {
+			job.result = GONE;
+			httpd_sess_trigger_close(server, job.fd);
+		}
+	}
+	xSemaphoreGive(job.done);
+}
+
+static int send_frame(page_t *p, void *token, httpd_ws_type_t type, uint8_t *data, size_t len)
+{
+	job.fd = p->fd;
+	job.token = token;
+	job.frame = (httpd_ws_frame_t){.final = true, .type = type, .payload = data, .len = len};
+	if (httpd_queue_work(server, send_in_server, NULL) != ESP_OK) return BUSY;
+	xSemaphoreTake(job.done, portMAX_DELAY);
+	if (job.result == SENT) p->sent_at = esp_timer_get_time();
+	return job.result;
+}
 
 static uint32_t sent_frames, sent_bytes, slowest_us;
 
@@ -303,11 +364,10 @@ static void put16(uint8_t *p, int v)
 	p[1] = (uint8_t)(v >> 8);
 }
 
-/* Send the page what changed; false if the page has gone */
-static bool send_screen(page_t *p, const web_screen_frame_t *fr)
+/* Send the page what changed since it last got something */
+static int send_screen(page_t *p, void *token, const web_screen_frame_t *fr)
 {
 	bool everything = p->fresh || p->bits != fr->bits || p->row_bytes != fr->row_bytes;
-	p->fresh = false;
 	if (everything) memset(p->pending, 0xff, sizeof(p->pending));
 	bool palette = fr->bits <= 8 && (everything || p->palette_version != fr->palette_version);
 
@@ -323,8 +383,7 @@ static bool send_screen(page_t *p, const web_screen_frame_t *fr)
 			nruns++;
 		}
 	}
-	memset(p->pending, 0, sizeof(p->pending));
-	if (!nruns && !palette) return true;
+	if (!nruns && !palette) return SENT;
 
 	int64_t start = esp_timer_get_time();
 	uint8_t *o = raw;
@@ -354,29 +413,23 @@ static bool send_screen(page_t *p, const web_screen_frame_t *fr)
 	tdefl_status st = tdefl_compress(comp, raw, &in_len, out + 1, &out_len, TDEFL_FINISH);
 	if (st != TDEFL_STATUS_DONE) {
 		ESP_LOGE(TAG, "compressing failed (%d)", st);
-		p->fresh = true;	/* try everything again next time */
-		return true;
+		return BUSY;	/* the rows stay pending: try again next time */
 	}
 	out[0] = 1;
 	uint32_t took = (uint32_t)(esp_timer_get_time() - start);
 	if (took > slowest_us) slowest_us = took;
 
-	p->bits = fr->bits;
-	p->row_bytes = fr->row_bytes;
-	p->palette_version = fr->palette_version;
-
-	httpd_ws_frame_t f = {.final = true, .type = HTTPD_WS_TYPE_BINARY, .payload = out, .len = out_len + 1};
-	if (httpd_ws_send_data(server, p->fd, &f) != ESP_OK) return false;
-	p->sent_at = esp_timer_get_time();
-	sent_frames++;
-	sent_bytes += out_len + 1;
-	return true;
-}
-
-static bool send_text(int fd, const char *s)
-{
-	httpd_ws_frame_t f = {.final = true, .type = HTTPD_WS_TYPE_TEXT, .payload = (uint8_t *)s, .len = strlen(s)};
-	return httpd_ws_send_data(server, fd, &f) == ESP_OK;
+	int r = send_frame(p, token, HTTPD_WS_TYPE_BINARY, out, out_len + 1);
+	if (r == SENT) {	/* only now is it the page's: a busy page gets it all next time */
+		memset(p->pending, 0, sizeof(p->pending));
+		p->fresh = false;
+		p->bits = fr->bits;
+		p->row_bytes = fr->row_bytes;
+		p->palette_version = fr->palette_version;
+		sent_frames++;
+		sent_bytes += out_len + 1;
+	}
+	return r;
 }
 
 static void screen_task(void *arg)
@@ -393,24 +446,28 @@ static void screen_task(void *arg)
 		for (int i = 0; i < MAX_PAGES; i++) {
 			page_t *p = &pages[i];
 			xSemaphoreTake(lock, portMAX_DELAY);
-			int fd = p->fd;
+			void *token = p->closing ? NULL : p->token;
 			uint8_t say = p->say;
 			p->say = SAY_NOTHING;
-			bool using = fd == user_fd;
+			bool using = token && token == user_token;
 			xSemaphoreGive(lock);
-			if (fd < 0) continue;
+			if (!token) continue;
 			any = true;
 			for (int w = 0; w < WEB_SCREEN_ROW_WORDS; w++) p->pending[w] |= rows[w];
 			if (!say && now - p->sent_at > QUIET_US) say = SAY_STILL_HERE;
-			if (httpd_ws_get_fd_info(server, fd) != HTTPD_WS_CLIENT_WEBSOCKET ||
-			    (say && !send_text(fd, say_text[say]))) {
-				drop_page(fd);
-				continue;
+			int r = say ? send_frame(p, token, HTTPD_WS_TYPE_TEXT, (uint8_t *)say_text[say], strlen(say_text[say])) : SENT;
+			if (r == SENT && have && now >= p->next_at) {
+				p->next_at = now + (using ? USING_US : WATCHING_US);
+				r = send_screen(p, token, &fr);
 			}
-			if (say) p->sent_at = now;
-			if (!have || now < p->next_at) continue;
-			p->next_at = now + (using ? USING_US : WATCHING_US);
-			if (!send_screen(p, &fr)) drop_page(fd);
+			xSemaphoreTake(lock, portMAX_DELAY);
+			if (p->token == token) {
+				/* A page that isn't reading hears it next time; one that's gone is
+				 * left alone until the server has closed it and called on_closed */
+				if (r == BUSY && say != SAY_STILL_HERE && p->say == SAY_NOTHING) p->say = say;
+				if (r == GONE) p->closing = true;
+			}
+			xSemaphoreGive(lock);
 		}
 		if (now >= report_at) {
 			if (any && sent_frames)
@@ -432,11 +489,11 @@ void web_screen_register(httpd_handle_t hd)
 {
 	server = hd;
 	lock = xSemaphoreCreateMutex();
-	for (int i = 0; i < MAX_PAGES; i++) pages[i].fd = -1;
+	job.done = xSemaphoreCreateBinary();
 	comp = heap_caps_malloc(sizeof(tdefl_compressor), MALLOC_CAP_SPIRAM);
 	raw = heap_caps_malloc(RAW_MAX, MALLOC_CAP_SPIRAM);
 	out = heap_caps_malloc(OUT_MAX, MALLOC_CAP_SPIRAM);
-	if (!lock || !comp || !raw || !out) {
+	if (!lock || !job.done || !comp || !raw || !out) {
 		ESP_LOGE(TAG, "no memory for the screen on the web page");
 		return;
 	}

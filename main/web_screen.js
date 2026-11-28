@@ -127,7 +127,8 @@
     show(LOST);
     setTimeout(connect, 2000);
   }
-  setInterval(function () { if (ws && performance.now() - heard > 6000) lost(); }, 1000);
+  // 10 s, not less: a settings page fetching a chime holds up the server meanwhile
+  setInterval(function () { if (ws && performance.now() - heard > 10000) lost(); }, 1000);
 
   function take() { send("use"); }
 
@@ -154,13 +155,16 @@
     if (e.button === 2) { send("k 224 1"); ctl = true; }	// right click: Mac OS 8's Control-click
     send("b 1");
   });
-  cv.addEventListener("pointerup", function () {
+  function release() {
     if (!using) return;
     flush();
     send("b 0");
     if (ctl) { send("k 224 0"); ctl = false; }
     cmdUp();
-  });
+  }
+  cv.addEventListener("pointerup", release);
+  cv.addEventListener("pointercancel", release);	// a pinch, or the browser took the touch
+  cv.addEventListener("lostpointercapture", release);
   cv.addEventListener("contextmenu", function (e) { e.preventDefault(); });
 
   // ------------------------------------------------------------ keys
@@ -195,28 +199,43 @@
     for (var m in now) if (now[m] !== mods[m]) { send("k " + m + (now[m] ? " 1" : " 0")); mods[m] = now[m]; }
   }
 
+  // Keys other than modifiers the Mac has down. While Command is down, a Mac's
+  // browser never says a key went up, so those are let go when Command goes
+  // down or up, and keys pressed with Command are tapped
+  var downKeys = {};
+  function upAll() { for (var d in downKeys) send("k " + d + " 0"); downKeys = {}; }
+  function isCommand(u) { return u === 227 || u === 231; }
+  // Caps lock: a Mac's key stays down while locked. Browsers on a Mac already
+  // send it that way; elsewhere it's down and up per press, so ask its state
+  function caps(e) { send("k 57 " + (e.getModifierState && e.getModifierState("CapsLock") ? 1 : 0)); }
+
   document.addEventListener("keydown", function (e) {
     if (!ours()) return;
     var u = K[e.code];
     if (u === undefined) return;
     e.preventDefault();
     if (e.repeat) return;	// the Mac repeats keys itself
+    if (u === 57) { caps(e); return; }
+    if (isCommand(u)) upAll();
     if (u >= 224) { if (mods[u & ~4] !== undefined) mods[u & ~4] = true; }
     else syncMods(e);
-    // While Command is down, a Mac's browser never says the other key went up
     if ((e.metaKey || cmdOn) && u < 224) { tap(u); setTimeout(cmdUp, 60); return; }
     send("k " + u + " 1");
+    if (u < 224) downKeys[u] = 1;
   });
   document.addEventListener("keyup", function (e) {
-    if (!using) return;
+    if (!ours()) return;	// losing the keyboard already let everything go
     var u = K[e.code];
     if (u === undefined) return;
     e.preventDefault();
+    if (u === 57) { caps(e); return; }
+    if (isCommand(u)) upAll();
     if (u >= 224 && mods[u & ~4] !== undefined) mods[u & ~4] = false;
     send("k " + u + " 0");	// the Mini ignores keys that aren't down
+    delete downKeys[u];
   });
   // Anything held when the page loses the keyboard is let go
-  function letGo() { send("r"); mods = { 225: false, 226: false, 224: false }; }
+  function letGo() { send("r"); mods = { 225: false, 226: false, 224: false }; downKeys = {}; }
   cv.addEventListener("blur", function () { if (using && !cmdOn) letGo(); });
   addEventListener("blur", function () { if (using) { letGo(); cmdUp(); } });
 
@@ -258,6 +277,7 @@
     if (t.length < 1) tap(42);	// the space went: delete
     else for (var j = 1; j < t.length; j++) { var c = t.charCodeAt(j); if (c < 128) send("c " + c); }
     kbin.value = " ";
+    if (cmdOn) setTimeout(cmdUp, 60);
   });
   kbin.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); tap(40); } });
 
