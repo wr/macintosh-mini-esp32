@@ -10,6 +10,7 @@ extern "C" {
 #endif
 
 void usb_input_init(void);	/* once the Mac's ADB is set up */
+int usb_usage_to_mac(int usage);	/* USB key code (modifiers 0xe0-0xe7 too) -> Mac key code, or -1 */
 
 #ifdef __cplusplus
 }
