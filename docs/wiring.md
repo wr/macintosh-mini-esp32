@@ -36,7 +36,7 @@ Screen pins are numbered the Raspberry Pi way (pin 1 is 3.3 V, pin 2 is 5 V). Bo
 | Red 4 | 18 | left 23 | 32 |
 | Red 5 | 22 | left 24 | 33 |
 
-The screen timing comes from Waveshare's own Raspberry Pi overlays: a 26.88 MHz pixel clock, 480 × 640 visible, about 60 frames a second.
+The screen timing comes from Waveshare's own Raspberry Pi overlays: 480 × 640 visible, with their porches and syncs. The overlays ask for a 26.88 MHz pixel clock; the P4 makes 26.67 MHz, about 59.5 frames a second.
 
 ## The dial and buttons
 
