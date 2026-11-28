@@ -45,6 +45,7 @@ set(OURS
     ether_esp32.cpp
     serial_esp32.cpp
     mac_link.c
+    web_screen.c
     slirp_port/stubs.c)
 
 set(CORE
@@ -68,6 +69,7 @@ idf_component_register(
     SRCS ${OURS} ${CORE} ${SLIRP}
     INCLUDE_DIRS . ${B2}/include ${B2}/uae_cpu ${GEN} ${B2}/slirp
     PRIV_INCLUDE_DIRS ${OS8}
+    EMBED_TXTFILES web_screen.js web_screen.css
     REQUIRES esp_lcd esp_driver_ledc esp_driver_gpio esp_driver_sdmmc esp_driver_uart esp_driver_i2s esp_driver_i2c
              sdmmc fatfs vfs esp_timer esp_mm
              esp_wifi esp_netif esp_event nvs_flash

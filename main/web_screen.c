@@ -1,0 +1,409 @@
+/*
+ * web_screen.c - the Mac's screen on the settings page, and the mouse and
+ * keys that come back from it
+ *
+ * The page opens a WebSocket at /screen. Down it go the rows of the Mac's
+ * screen that changed, in the Mac's own pixel format, compressed with the
+ * deflate compressor in the P4's ROM; the page unpacks them with the
+ * browser's own DecompressionStream. Up come short text commands.
+ *
+ * Any number of pages can watch (up to MAX_PAGES); one at a time uses the
+ * Mac. A page that's only watching gets a few frames a second, the one using
+ * it up to 15. A slow page gets fewer, bigger updates, never a backlog.
+ *
+ * To the page:
+ *   binary  0x01, then zlib data: u8 bits per pixel, u8 flags (1 = palette
+ *           follows), u16 width, u16 height, u16 bytes per row, u16 runs,
+ *           [256 RGB triples], runs x (u16 first row, u16 rows), then the
+ *           rows' pixels, run after run. Little-endian.
+ *   text    "using" (this page has the Mac), "watching", "taken" (another
+ *           page took it)
+ * From the page (text):
+ *   use                take the Mac
+ *   m X Y              pointer to (X, Y)
+ *   b 1 | b 0          button down, up
+ *   k USAGE 1 | 0      key down, up: USB key code, modifiers 0xe0-0xe7
+ *   c N                type the character with ASCII code N (phones)
+ *   r                  let go of every key and the button
+ *   restart            restart, as the Mini's left button does
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#include "web_screen.h"
+#include "board_controls.h"
+#include "control.h"
+#include "usb_input.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "miniz.h"
+
+static const char *TAG = "web-screen";
+
+/* The Mac side, in main_esp32.cpp; they do nothing until the Mac has started */
+extern void mac_mouse_moved(int x, int y);
+extern void mac_mouse_button(bool down);
+extern void mac_key(int code, bool down);
+
+#define MAX_PAGES 4
+#define USING_US 66000		/* 15 frames a second to the page using the Mac */
+#define WATCHING_US 250000	/* 4 to pages only watching */
+#define MIN_CLICK_US 80000	/* the Mac checks the button 60 times a second */
+#define MAX_W 640
+#define MAX_H 480
+#define RAW_MAX (10 + 768 + 4 * MAX_H + MAX_W * MAX_H * 2)
+#define OUT_MAX (1 + RAW_MAX + RAW_MAX / 1024 + 1024)
+
+enum { SAY_NOTHING, SAY_USING, SAY_WATCHING, SAY_TAKEN };
+static const char *const say_text[] = {"", "using", "watching", "taken"};
+
+typedef struct {
+	int fd;				/* -1: free */
+	volatile bool fresh;		/* new: send everything */
+	volatile uint8_t say;		/* a text message waiting */
+	uint32_t pending[WEB_SCREEN_ROW_WORDS];
+	uint32_t palette_version;
+	int bits, row_bytes;
+	int64_t next_at;
+} page_t;
+
+static page_t pages[MAX_PAGES];
+static int user_fd = -1;		/* the page using the Mac */
+static SemaphoreHandle_t lock;
+static httpd_handle_t server;
+static TaskHandle_t task;
+
+static tdefl_compressor *comp;
+static uint8_t *raw, *out;
+
+/* ---------------------------------------------------------------- input */
+
+static uint8_t held[16];		/* Mac key codes the page has down, one bit each */
+static bool button_down;
+static int64_t pressed_at;
+static esp_timer_handle_t release_timer;
+
+/* With the lock held */
+static void let_go(void)
+{
+	for (int code = 0; code < 128; code++) {
+		if (held[code >> 3] & (1 << (code & 7))) mac_key(code, false);
+	}
+	memset(held, 0, sizeof(held));
+	esp_timer_stop(release_timer);
+	if (button_down) mac_mouse_button(false);
+	button_down = false;
+}
+
+static void release_late(void *arg)
+{
+	xSemaphoreTake(lock, portMAX_DELAY);
+	if (button_down) mac_mouse_button(false);
+	button_down = false;
+	xSemaphoreGive(lock);
+}
+
+/* With the lock held. A click that's over between two of the Mac's checks
+ * would be lost: hold every press for at least MIN_CLICK_US. */
+static void button(bool down)
+{
+	if (down) {
+		esp_timer_stop(release_timer);
+		if (!button_down) mac_mouse_button(true);
+		button_down = true;
+		pressed_at = esp_timer_get_time();
+	} else if (button_down) {
+		int64_t held_us = esp_timer_get_time() - pressed_at;
+		if (held_us >= MIN_CLICK_US) {
+			mac_mouse_button(false);
+			button_down = false;
+		} else {
+			esp_timer_start_once(release_timer, MIN_CLICK_US - held_us);
+		}
+	}
+}
+
+/* With the lock held */
+static void key(int usage, bool down)
+{
+	int code = usb_usage_to_mac(usage);
+	if (code < 0 || code >= 128) return;
+	bool is_down = held[code >> 3] & (1 << (code & 7));
+	if (down == is_down) return;
+	mac_key(code, down);
+	if (down) held[code >> 3] |= 1 << (code & 7);
+	else held[code >> 3] &= ~(1 << (code & 7));
+}
+
+/* With the lock held: a character from a phone's keyboard */
+static void type_char(char c)
+{
+	int k = control_adb_for_char(c);
+	if (k < 0) return;
+	if (k & 0x100) mac_key(0x38, true);
+	mac_key(k & 0xff, true);
+	mac_key(k & 0xff, false);
+	if (k & 0x100) mac_key(0x38, false);
+}
+
+/* ---------------------------------------------------------------- pages */
+
+static page_t *find_page(int fd)
+{
+	for (int i = 0; i < MAX_PAGES; i++) {
+		if (pages[i].fd == fd) return &pages[i];
+	}
+	return NULL;
+}
+
+static bool add_page(int fd)
+{
+	xSemaphoreTake(lock, portMAX_DELAY);
+	page_t *p = find_page(fd);
+	if (!p) p = find_page(-1);
+	if (p) {
+		p->fd = fd;
+		p->fresh = true;
+		p->say = SAY_WATCHING;
+		p->next_at = 0;
+	}
+	xSemaphoreGive(lock);
+	if (p) xTaskNotifyGive(task);
+	else ESP_LOGW(TAG, "too many pages open");
+	return p != NULL;
+}
+
+static void drop_page(int fd)
+{
+	xSemaphoreTake(lock, portMAX_DELAY);
+	page_t *p = find_page(fd);
+	if (p) p->fd = -1;
+	if (user_fd == fd) {
+		let_go();
+		user_fd = -1;
+	}
+	xSemaphoreGive(lock);
+}
+
+static void command(int fd, const char *s)
+{
+	int a, b;
+	xSemaphoreTake(lock, portMAX_DELAY);
+	if (strcmp(s, "use") == 0) {
+		if (user_fd != fd) {
+			page_t *was = user_fd >= 0 ? find_page(user_fd) : NULL;
+			if (was) was->say = SAY_TAKEN;
+			let_go();
+			user_fd = fd;
+		}
+		page_t *p = find_page(fd);
+		if (p) {
+			p->say = SAY_USING;
+			p->next_at = 0;
+		}
+		xSemaphoreGive(lock);
+		xTaskNotifyGive(task);
+		return;
+	}
+	if (fd != user_fd) {	/* watching pages can't drive */
+		xSemaphoreGive(lock);
+		return;
+	}
+	if (sscanf(s, "m %d %d", &a, &b) == 2) {
+		mac_mouse_moved(a < 0 ? 0 : a >= MAX_W ? MAX_W - 1 : a, b < 0 ? 0 : b >= MAX_H ? MAX_H - 1 : b);
+	} else if (sscanf(s, "b %d", &a) == 1) {
+		button(a != 0);
+	} else if (sscanf(s, "k %d %d", &a, &b) == 2) {
+		key(a, b != 0);
+	} else if (sscanf(s, "c %d", &a) == 1 && a > 0 && a < 128) {
+		type_char((char)a);
+	} else if (strcmp(s, "r") == 0) {
+		let_go();
+	} else if (strcmp(s, "restart") == 0) {
+		let_go();
+		xSemaphoreGive(lock);
+		board_controls_press(2);	/* saves and flushes, then restarts the board */
+		return;
+	}
+	xSemaphoreGive(lock);
+}
+
+static esp_err_t on_ws(httpd_req_t *req)
+{
+	int fd = httpd_req_to_sockfd(req);
+	if (req->method == HTTP_GET) {	/* the handshake: a new page */
+		return add_page(fd) ? ESP_OK : ESP_FAIL;
+	}
+	httpd_ws_frame_t f = {0};
+	esp_err_t err = httpd_ws_recv_frame(req, &f, 0);	/* just the length */
+	if (err != ESP_OK) return err;
+	char text[64];
+	uint8_t *buf = f.len < sizeof(text) ? (uint8_t *)text : malloc(f.len + 1);
+	if (!buf) return ESP_ERR_NO_MEM;
+	f.payload = buf;
+	err = f.len ? httpd_ws_recv_frame(req, &f, f.len) : ESP_OK;
+	if (err == ESP_OK && f.type == HTTPD_WS_TYPE_TEXT && buf == (uint8_t *)text) {
+		text[f.len] = 0;
+		command(fd, text);
+	}
+	if (buf != (uint8_t *)text) free(buf);
+	return err;
+}
+
+/* ---------------------------------------------------------------- sending */
+
+static uint32_t sent_frames, sent_bytes, slowest_us;
+
+static void put16(uint8_t *p, int v)
+{
+	p[0] = (uint8_t)v;
+	p[1] = (uint8_t)(v >> 8);
+}
+
+/* Send the page what changed; false if the page has gone */
+static bool send_screen(page_t *p, const web_screen_frame_t *fr)
+{
+	bool everything = p->fresh || p->bits != fr->bits || p->row_bytes != fr->row_bytes;
+	p->fresh = false;
+	if (everything) memset(p->pending, 0xff, sizeof(p->pending));
+	bool palette = fr->bits <= 8 && (everything || p->palette_version != fr->palette_version);
+
+	/* Runs of changed rows */
+	static uint16_t runs[MAX_H][2];
+	int nruns = 0;
+	for (int y = 0; y < fr->h; y++) {
+		if (!(p->pending[y >> 5] & (1u << (y & 31)))) continue;
+		if (nruns && runs[nruns - 1][0] + runs[nruns - 1][1] == y) runs[nruns - 1][1]++;
+		else {
+			runs[nruns][0] = (uint16_t)y;
+			runs[nruns][1] = 1;
+			nruns++;
+		}
+	}
+	memset(p->pending, 0, sizeof(p->pending));
+	if (!nruns && !palette) return true;
+
+	int64_t start = esp_timer_get_time();
+	uint8_t *o = raw;
+	o[0] = (uint8_t)fr->bits;
+	o[1] = palette ? 1 : 0;
+	put16(o + 2, fr->w);
+	put16(o + 4, fr->h);
+	put16(o + 6, fr->row_bytes);
+	put16(o + 8, nruns);
+	o += 10;
+	if (palette) {
+		memcpy(o, fr->palette, 768);
+		o += 768;
+	}
+	for (int i = 0; i < nruns; i++, o += 4) {
+		put16(o, runs[i][0]);
+		put16(o + 2, runs[i][1]);
+	}
+	for (int i = 0; i < nruns; i++) {
+		size_t n = (size_t)runs[i][1] * fr->row_bytes;
+		memcpy(o, fr->pixels + (size_t)runs[i][0] * fr->row_bytes, n);
+		o += n;
+	}
+
+	size_t in_len = (size_t)(o - raw), out_len = OUT_MAX - 1;
+	tdefl_init(comp, NULL, NULL, TDEFL_WRITE_ZLIB_HEADER | TDEFL_GREEDY_PARSING_FLAG | 1);
+	tdefl_status st = tdefl_compress(comp, raw, &in_len, out + 1, &out_len, TDEFL_FINISH);
+	if (st != TDEFL_STATUS_DONE) {
+		ESP_LOGE(TAG, "compressing failed (%d)", st);
+		p->fresh = true;	/* try everything again next time */
+		return true;
+	}
+	out[0] = 1;
+	uint32_t took = (uint32_t)(esp_timer_get_time() - start);
+	if (took > slowest_us) slowest_us = took;
+
+	p->bits = fr->bits;
+	p->row_bytes = fr->row_bytes;
+	p->palette_version = fr->palette_version;
+
+	httpd_ws_frame_t f = {.final = true, .type = HTTPD_WS_TYPE_BINARY, .payload = out, .len = out_len + 1};
+	if (httpd_ws_send_data(server, p->fd, &f) != ESP_OK) return false;
+	sent_frames++;
+	sent_bytes += out_len + 1;
+	return true;
+}
+
+static bool send_text(int fd, const char *s)
+{
+	httpd_ws_frame_t f = {.final = true, .type = HTTPD_WS_TYPE_TEXT, .payload = (uint8_t *)s, .len = strlen(s)};
+	return httpd_ws_send_data(server, fd, &f) == ESP_OK;
+}
+
+static void screen_task(void *arg)
+{
+	int64_t report_at = esp_timer_get_time() + 10000000;
+	for (;;) {
+		ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(33));
+		uint32_t rows[WEB_SCREEN_ROW_WORDS];
+		video_web_take_rows(rows);
+		web_screen_frame_t fr;
+		bool have = video_web_frame(&fr);
+		int64_t now = esp_timer_get_time();
+		bool any = false;
+		for (int i = 0; i < MAX_PAGES; i++) {
+			page_t *p = &pages[i];
+			xSemaphoreTake(lock, portMAX_DELAY);
+			int fd = p->fd;
+			uint8_t say = p->say;
+			p->say = SAY_NOTHING;
+			bool using = fd == user_fd;
+			xSemaphoreGive(lock);
+			if (fd < 0) continue;
+			any = true;
+			for (int w = 0; w < WEB_SCREEN_ROW_WORDS; w++) p->pending[w] |= rows[w];
+			if (httpd_ws_get_fd_info(server, fd) != HTTPD_WS_CLIENT_WEBSOCKET ||
+			    (say && !send_text(fd, say_text[say]))) {
+				drop_page(fd);
+				continue;
+			}
+			if (!have || now < p->next_at) continue;
+			p->next_at = now + (using ? USING_US : WATCHING_US);
+			if (!send_screen(p, &fr)) drop_page(fd);
+		}
+		if (now >= report_at) {
+			if (any && sent_frames)
+				ESP_LOGI(TAG, "10 s: %lu frames, %lu KB, slowest %lu ms to pack", (unsigned long)sent_frames,
+				         (unsigned long)(sent_bytes / 1024), (unsigned long)(slowest_us / 1000));
+			sent_frames = sent_bytes = slowest_us = 0;
+			report_at = now + 10000000;
+		}
+	}
+}
+
+bool web_screen_ready(void)
+{
+	web_screen_frame_t f;
+	return task && video_web_frame(&f);
+}
+
+void web_screen_register(httpd_handle_t hd)
+{
+	server = hd;
+	lock = xSemaphoreCreateMutex();
+	for (int i = 0; i < MAX_PAGES; i++) pages[i].fd = -1;
+	comp = heap_caps_malloc(sizeof(tdefl_compressor), MALLOC_CAP_SPIRAM);
+	raw = heap_caps_malloc(RAW_MAX, MALLOC_CAP_SPIRAM);
+	out = heap_caps_malloc(OUT_MAX, MALLOC_CAP_SPIRAM);
+	if (!lock || !comp || !raw || !out) {
+		ESP_LOGE(TAG, "no memory for the screen on the web page");
+		return;
+	}
+	const esp_timer_create_args_t t = {.callback = release_late, .name = "web click"};
+	esp_timer_create(&t, &release_timer);
+	xTaskCreatePinnedToCore(screen_task, "web screen", 4096, NULL, 3, &task, 0);
+	const httpd_uri_t uri = {.uri = "/screen", .method = HTTP_GET, .handler = on_ws, .is_websocket = true};
+	httpd_register_uri_handler(server, &uri);
+}

@@ -1,0 +1,31 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* The settings page once the Mac runs: the Mac's window beside Settings
+   (stacked on a phone), on top of setup_web.c's look */
+#desk{display:flex;gap:16px;align-items:flex-start;justify-content:center}
+#desk.stack{flex-direction:column;align-items:center}
+#desk .win{margin:0;max-width:none}
+#mac{flex:none}
+#set{flex:none;width:320px}
+#desk.stack #set{width:100%;max-width:460px}
+#shot{position:relative;line-height:0;background:#000}
+#scr{display:block;outline:none;touch-action:auto}
+#mac.using #scr{cursor:none;touch-action:pinch-zoom}
+#pill{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);max-width:calc(100% - 24px);
+  font-size:15px;line-height:1.3;font-weight:600;text-align:center;padding:5px 12px;background:#fff;
+  border:2px solid #000;border-radius:8px;box-shadow:2px 2px 0 #000;pointer-events:none}
+#pill[hidden]{display:none}
+#shot:fullscreen{display:flex;align-items:center;justify-content:center}
+#shot:-webkit-full-screen{display:flex;align-items:center;justify-content:center;width:100%;height:100%}
+.tools{display:flex;flex-wrap:wrap;gap:8px;padding:8px;border-top:2px solid #000}
+.tools button{display:inline-block;width:auto;margin:0;min-height:34px;padding:0 14px;border-radius:8px;
+  box-shadow:none;font-size:15px}
+.tools button.on{background:#000;color:#fff}
+.tools button[hidden],#kb{display:none}
+.coarse #kb{display:inline-block}
+#kbin{position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0;border:0;padding:0;min-height:0}
+#ask{border:2px solid #000;box-shadow:3px 3px 0 #000;border-radius:0;padding:20px;max-width:360px;font:inherit;color:#000}
+#ask::backdrop{background:rgba(0,0,0,.3)}
+#ask p{margin:0}
+#ask .row{display:flex;gap:16px;justify-content:flex-end;margin-top:20px}
+#ask button{width:auto;margin:0;padding:0 18px;min-height:38px}
+#ask #no{box-shadow:none;border-radius:8px}

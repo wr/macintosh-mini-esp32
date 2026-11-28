@@ -16,6 +16,7 @@
 #include "prefs.h"
 #include "video.h"
 #include "video_esp32.h"
+#include "web_screen.h"
 #include "board.h"
 #include "m68k.h"
 #include "memory.h"
@@ -40,6 +41,12 @@ volatile bool video_hold;	/* leave the panel alone (USB "bars" test) */
 static volatile uint32 dirty_rows[(BOARD_SCREEN_H + 31) / 32];	/* one bit per Mac row */
 static video_depth depth = VDEPTH_8BIT;
 static uint32 bytes_per_row = SCREEN_W;
+
+/* For the web page (web_screen.c): rows drawn since it last asked, and the
+ * palette in full colour, which the panel can't show */
+static volatile uint32 web_rows[WEB_SCREEN_ROW_WORDS];
+static uint8 palette_rgb[256 * 3];
+static volatile uint32 palette_version;
 
 class esp32_monitor_desc : public monitor_desc {
 public:
@@ -77,6 +84,8 @@ void esp32_monitor_desc::set_palette(uint8 *pal, int num)
 {
 	for (int i = 0; i < num && i < 256; i++)
 		lut[i] = rgb565(pal[i * 3], pal[i * 3 + 1], pal[i * 3 + 2]);
+	memcpy(palette_rgb, pal, (num < 256 ? num : 256) * 3);
+	palette_version++;
 	full_redraw = true;
 }
 
@@ -209,6 +218,7 @@ static void video_task(void *arg)
 			memcpy(old, src, bytes_per_row);
 			convert_row(old, row);
 			draw_row(y, row, panel);
+			__atomic_fetch_or(&web_rows[y >> 5], 1u << (y & 31), __ATOMIC_RELAXED);
 			any = true;
 		}
 		if (any) board_lcd_flush(0, BOARD_PANEL_H);
@@ -244,7 +254,10 @@ bool VideoInit(bool classic)
 	VideoMonitors.push_back(monitor);
 
 	init_channel_tables();
-	for (int i = 0; i < 256; i++) lut[i] = rgb565(255 - i, 255 - i, 255 - i);
+	for (int i = 0; i < 256; i++) {
+		lut[i] = rgb565(255 - i, 255 - i, 255 - i);
+		palette_rgb[i * 3] = palette_rgb[i * 3 + 1] = palette_rgb[i * 3 + 2] = (uint8)(255 - i);
+	}
 	xTaskCreatePinnedToCore(video_task, "video", 4096, NULL, 4, NULL, 0);
 	return true;
 }
@@ -266,6 +279,28 @@ bool video_snapshot_info(int *w, int *h, int *bits, uint32 *row_bytes, const uin
 	*pixels = frame;
 	*palette = lut;
 	return true;
+}
+
+/* For the web page. The pixels are the shadow copy, which only the video task
+ * writes: a row it changes while the web reads it is marked again, so the
+ * page gets it next time. */
+bool video_web_frame(web_screen_frame_t *f)
+{
+	if (!shadow) return false;
+	static const int bits_for[] = {1, 2, 4, 8, 16, 32};
+	f->w = SCREEN_W;
+	f->h = SCREEN_H;
+	f->bits = bits_for[depth];
+	f->row_bytes = (int)bytes_per_row;
+	f->pixels = shadow;
+	f->palette = palette_rgb;
+	f->palette_version = palette_version;
+	return true;
+}
+
+void video_web_take_rows(uint32_t rows[WEB_SCREEN_ROW_WORDS])
+{
+	for (int i = 0; i < WEB_SCREEN_ROW_WORDS; i++) rows[i] = __atomic_exchange_n(&web_rows[i], 0, __ATOMIC_RELAXED);
 }
 
 /* For the USB "panel" check: how many pixels on the panel differ from what

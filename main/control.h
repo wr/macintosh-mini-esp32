@@ -5,4 +5,13 @@
  */
 #pragma once
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 void control_init(void);
+int control_adb_for_char(char c);	/* US keyboard: Mac key code, | 0x100 if it needs Shift; -1 if none */
+
+#ifdef __cplusplus
+}
+#endif

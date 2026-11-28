@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// The Mac's screen on the settings page (web_screen.c has the other side).
+// The screen only watches until it's clicked; then the mouse and keys go to
+// the Mac. Keys go as USB key codes, which the Mini turns into Mac keys.
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var desk = $("desk"), mac = $("mac"), shot = $("shot"), cv = $("scr"), pill = $("pill");
+  var cmd = $("cmd"), fsb = $("fs"), kb = $("kb"), kbin = $("kbin"), ask = $("ask");
+  var cx = cv.getContext("2d");
+  var W = 640, H = 480, img = cx.createImageData(W, H), pal = new Uint8Array(768);
+  var ws = null, using = false, cmdOn = false, ctl = false, leaving = false, queue = Promise.resolve();
+  // Using the Mac carries over a reload of this tab (saving the settings reloads it)
+  var wanted = false;
+  try { wanted = sessionStorage.getItem("using") === "1"; } catch (e) {}
+  function want(on) { wanted = on; try { sessionStorage.setItem("using", on ? "1" : ""); } catch (e) {} }
+  var touch = matchMedia("(pointer: coarse)").matches;
+  var WATCH = (touch ? "Tap" : "Click") + " to use your Mac";
+  var TAKEN = "Your Mac is in use from another browser. " + (touch ? "Tap" : "Click") + " to use it here.";
+  var LOST = "Can't reach your Mini. Trying again…";
+
+  if (touch) document.body.classList.add("coarse");
+  if (touch) cmd.textContent = "⌘";
+  if (!(document.fullscreenEnabled || document.webkitFullscreenEnabled)) fsb.hidden = true;
+
+  // ------------------------------------------------------------ size
+  // Whole-number scales keep the Mac's pixels sharp; smaller screens fit.
+  function fit() {
+    var full = (document.fullscreenElement || document.webkitFullscreenElement) === shot;
+    var aw, ah, side = innerWidth - 376 >= 640;
+    if (full) { aw = innerWidth; ah = innerHeight; }
+    else if (side) { aw = innerWidth - 376; ah = innerHeight - 118; }
+    else { aw = Math.min(innerWidth, document.documentElement.clientWidth) - 36; ah = Infinity; }
+    desk.className = side || full ? "side" : "stack";
+    var s = Math.min(aw / W, ah / H);
+    if (s >= 1) s = Math.floor(s);
+    cv.style.width = Math.round(W * s) + "px";
+    cv.style.height = Math.round(H * s) + "px";
+    cv.style.imageRendering = s >= 1 ? "pixelated" : "auto";
+  }
+  addEventListener("resize", fit);
+  document.addEventListener("fullscreenchange", function () { fit(); cv.focus(); });
+  document.addEventListener("webkitfullscreenchange", fit);
+  fit();
+
+  // ------------------------------------------------------------ screen
+  function screen(buf) {
+    var z = new Uint8Array(buf, 1);
+    queue = queue.then(function () {
+      return new Response(new Blob([z]).stream().pipeThrough(new DecompressionStream("deflate"))).arrayBuffer();
+    }).then(draw).catch(function (e) { console.log("screen:", e); });
+  }
+
+  function draw(ab) {
+    var d = new Uint8Array(ab), v = new DataView(ab);
+    var bits = d[0], flags = d[1], w = v.getUint16(2, true), h = v.getUint16(4, true);
+    var rb = v.getUint16(6, true), n = v.getUint16(8, true), o = 10, i, y;
+    if (w !== W || h !== H) {
+      W = w; H = h; cv.width = W; cv.height = H; img = cx.createImageData(W, H); fit();
+    }
+    if (flags & 1) { pal.set(d.subarray(o, o + 768)); o += 768; }
+    var runs = [];
+    for (i = 0; i < n; i++, o += 4) runs.push([v.getUint16(o, true), v.getUint16(o + 2, true)]);
+    var top = H, bottom = -1;
+    for (i = 0; i < n; i++) {
+      var y0 = runs[i][0], c = runs[i][1];
+      top = Math.min(top, y0); bottom = Math.max(bottom, y0 + c - 1);
+      for (y = y0; y < y0 + c; y++, o += rb) row(d, o, bits, y * W * 4);
+    }
+    if (bottom >= top) cx.putImageData(img, 0, 0, 0, top, W, bottom - top + 1);
+  }
+
+  function row(d, o, bits, p) {
+    var px = img.data, x, c, k;
+    if (bits === 16) {	// big-endian 0RRRRRGGGGGBBBBB
+      for (x = 0; x < W; x++, o += 2, p += 4) {
+        c = d[o] << 8 | d[o + 1];
+        px[p] = (c >> 10 & 31) * 8.23; px[p + 1] = (c >> 5 & 31) * 8.23; px[p + 2] = (c & 31) * 8.23; px[p + 3] = 255;
+      }
+      return;
+    }
+    var per = 8 / bits, mask = (1 << bits) - 1;
+    for (x = 0; x < W; x++, p += 4) {
+      k = (d[o + (x / per | 0)] >> (8 - bits * (x % per + 1)) & mask) * 3;
+      px[p] = pal[k]; px[p + 1] = pal[k + 1]; px[p + 2] = pal[k + 2]; px[p + 3] = 255;
+    }
+  }
+
+  // ------------------------------------------------------------ connection
+  function send(s) { if (ws && ws.readyState === 1) ws.send(s); }
+
+  function show(text) {
+    pill.textContent = text || "";
+    pill.hidden = !text;
+  }
+
+  function state(s) {
+    using = s === "using";
+    mac.classList.toggle("using", using);
+    if (using) { want(true); show(""); cv.focus(); }
+    else {
+      if (s === "taken") want(false);
+      cmdUp();
+      show(s === "taken" ? TAKEN : WATCH);
+    }
+  }
+
+  function connect() {
+    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/screen");
+    ws.binaryType = "arraybuffer";
+    ws.onopen = function () { if (wanted) send("use"); };
+    ws.onmessage = function (m) { if (typeof m.data === "string") state(m.data); else screen(m.data); };
+    ws.onclose = function () {
+      using = false; mac.classList.remove("using"); cmdUp();
+      show(LOST);
+      setTimeout(connect, 2000);
+    };
+  }
+
+  function take() { send("use"); }
+
+  // ------------------------------------------------------------ mouse
+  function at(e) {
+    var r = cv.getBoundingClientRect();
+    var x = (e.clientX - r.left) * W / r.width | 0, y = (e.clientY - r.top) * H / r.height | 0;
+    return [Math.max(0, Math.min(W - 1, x)), Math.max(0, Math.min(H - 1, y))];
+  }
+  var moved = null, raf = 0;
+  function flush() { raf = 0; if (moved) { send("m " + moved[0] + " " + moved[1]); moved = null; } }
+
+  cv.addEventListener("pointermove", function (e) {
+    if (!using) return;
+    moved = at(e);
+    if (!raf) raf = requestAnimationFrame(flush);
+  });
+  cv.addEventListener("pointerdown", function (e) {
+    e.preventDefault();
+    if (!using) { take(); return; }	// the click that takes the Mac doesn't click it
+    cv.focus();
+    cv.setPointerCapture(e.pointerId);
+    moved = at(e); flush();
+    if (e.button === 2) { send("k 224 1"); ctl = true; }	// right click: Mac OS 8's Control-click
+    send("b 1");
+  });
+  cv.addEventListener("pointerup", function () {
+    if (!using) return;
+    flush();
+    send("b 0");
+    if (ctl) { send("k 224 0"); ctl = false; }
+    cmdUp();
+  });
+  cv.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+
+  // ------------------------------------------------------------ keys
+  var K = {}, i, az = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  for (i = 0; i < 26; i++) K["Key" + az[i]] = 4 + i;
+  for (i = 1; i < 10; i++) K["Digit" + i] = 29 + i;
+  for (i = 1; i < 13; i++) K["F" + i] = 57 + i;
+  for (i = 1; i < 10; i++) K["Numpad" + i] = 88 + i;
+  var more = {
+    Digit0: 39, Enter: 40, Escape: 41, Backspace: 42, Tab: 43, Space: 44, Minus: 45, Equal: 46,
+    BracketLeft: 47, BracketRight: 48, Backslash: 49, IntlHash: 50, Semicolon: 51, Quote: 52,
+    Backquote: 53, Comma: 54, Period: 55, Slash: 56, CapsLock: 57, PrintScreen: 70, ScrollLock: 71,
+    Pause: 72, Insert: 73, Help: 73, Home: 74, PageUp: 75, Delete: 76, End: 77, PageDown: 78,
+    ArrowRight: 79, ArrowLeft: 80, ArrowDown: 81, ArrowUp: 82, NumLock: 83, NumpadDivide: 84,
+    NumpadMultiply: 85, NumpadSubtract: 86, NumpadAdd: 87, NumpadEnter: 88, Numpad0: 98,
+    NumpadDecimal: 99, IntlBackslash: 100, NumpadEqual: 103,
+    ControlLeft: 224, ShiftLeft: 225, AltLeft: 226, MetaLeft: 227,
+    ControlRight: 228, ShiftRight: 229, AltRight: 230, MetaRight: 231
+  };
+  for (var k in more) K[k] = more[k];
+
+  function ours() {
+    return using && (document.activeElement === cv || (document.fullscreenElement || document.webkitFullscreenElement) === shot);
+  }
+  function tap(u) { send("k " + u + " 1"); setTimeout(function () { send("k " + u + " 0"); }, 50); }
+
+  document.addEventListener("keydown", function (e) {
+    if (!ours()) return;
+    var u = K[e.code];
+    if (u === undefined) return;
+    e.preventDefault();
+    if (e.repeat) return;	// the Mac repeats keys itself
+    // While Command is down, a Mac's browser never says the other key went up
+    if ((e.metaKey || cmdOn) && u < 224) { tap(u); setTimeout(cmdUp, 60); return; }
+    send("k " + u + " 1");
+  });
+  document.addEventListener("keyup", function (e) {
+    if (!using) return;
+    var u = K[e.code];
+    if (u === undefined) return;
+    e.preventDefault();
+    send("k " + u + " 0");	// the Mini ignores keys that aren't down
+  });
+  // Anything held when the page loses the keyboard is let go
+  cv.addEventListener("blur", function () { if (using && !cmdOn) send("r"); });
+  addEventListener("blur", function () { if (using) { send("r"); cmdUp(); } });
+
+  // The on-screen Command key: down until the next key or click
+  function cmdUp() {
+    if (!cmdOn) return;
+    cmdOn = false; cmd.classList.remove("on");
+    send("k 227 0");
+  }
+  cmd.addEventListener("click", function () {
+    if (!using) take();
+    if (cmdOn) cmdUp();
+    else { cmdOn = true; cmd.classList.add("on"); send("k 227 1"); }
+    if (!touch) cv.focus();
+  });
+
+  // ------------------------------------------------------------ buttons
+  $("restart").addEventListener("click", function () { ask.showModal(); });
+  $("no").addEventListener("click", function () { ask.close(); });
+  $("yes").addEventListener("click", function () {
+    ask.close();
+    send("use"); send("restart");
+  });
+
+  fsb.addEventListener("click", function () {
+    if (!using) take();
+    var go = shot.requestFullscreen ? shot.requestFullscreen() : (shot.webkitRequestFullscreen && shot.webkitRequestFullscreen());
+    if (go && go.then) go.then(function () {
+      // Chrome can let a full-screen page have the keys it normally keeps (Command-W)
+      if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock().catch(function () {});
+    }).catch(function () {});
+  });
+
+  // A phone's keyboard, through a hidden text field that always holds one space
+  kbin.value = " ";
+  kb.addEventListener("click", function () { if (!using) take(); kbin.focus(); });
+  kbin.addEventListener("input", function () {
+    var t = kbin.value;
+    if (t.length < 1) tap(42);	// the space went: delete
+    else for (var j = 1; j < t.length; j++) { var c = t.charCodeAt(j); if (c < 128) send("c " + c); }
+    kbin.value = " ";
+  });
+  kbin.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); tap(40); } });
+
+  // Closing the tab while using the Mac asks first; saving the settings doesn't
+  document.addEventListener("submit", function () { leaving = true; });
+  addEventListener("beforeunload", function (e) { if (using && !leaving) { e.preventDefault(); e.returnValue = ""; } });
+
+  show(WATCH);
+  connect();
+})();

@@ -146,6 +146,8 @@ static int adb_for_char(char c)
 	return -1;
 }
 
+int control_adb_for_char(char c) { return adb_for_char(c); }
+
 static void tap(int code)
 {
 	ADBKeyDown(code);

@@ -18,6 +18,7 @@
 #include "settings.h"
 #include "tz_zones.h"
 #include "update.h"
+#include "web_screen.h"
 
 #include <ctype.h>
 #include <stdarg.h>
@@ -103,7 +104,7 @@ static const char STYLE[] =
 	".check input{width:24px;min-height:24px;height:24px;margin:0;accent-color:#000}"
 	"input[type=range]{padding:0;border:0;accent-color:#000}";
 
-static void page_start(page_t *b, const char *title, const char *head_extra)
+static void page_alloc(page_t *b)
 {
 	b->cap = 8192;
 	b->len = 0;
@@ -111,6 +112,11 @@ static void page_start(page_t *b, const char *title, const char *head_extra)
 	if (!b->p) b->p = malloc(b->cap = 2048);
 	if (!b->p) abort();	/* no memory at all: restart rather than serve nothing */
 	b->p[0] = 0;
+}
+
+static void page_start(page_t *b, const char *title, const char *head_extra)
+{
+	page_alloc(b);
 	put(b, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
 	       "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
 	       "<meta name=\"color-scheme\" content=\"light\">%s<title>", head_extra ? head_extra : "");
@@ -120,14 +126,19 @@ static void page_start(page_t *b, const char *title, const char *head_extra)
 	put(b, "</h1></div><div class=\"body\">");
 }
 
-static esp_err_t page_send(httpd_req_t *req, page_t *b)
+static esp_err_t send_page(httpd_req_t *req, page_t *b)
 {
-	put(b, "</div></div></body></html>");
 	httpd_resp_set_type(req, "text/html; charset=utf-8");
 	httpd_resp_set_hdr(req, "Cache-Control", "no-store");
 	esp_err_t err = httpd_resp_send(req, b->p, b->len);
 	free(b->p);
 	return err;
+}
+
+static esp_err_t page_send(httpd_req_t *req, page_t *b)
+{
+	put(b, "</div></div></body></html>");
+	return send_page(req, b);
 }
 
 static void put_error(page_t *b, const char *msg)
@@ -293,35 +304,34 @@ static void put_time(page_t *b, const char *id, const char *name, int minutes)
 	put(b, "<input id=\"%s\" name=\"%s\" type=\"time\" value=\"%02d:%02d\">", id, name, minutes / 60, minutes % 60);
 }
 
-static esp_err_t settings_page(httpd_req_t *req, bool starting, const char *note)
+/* The settings form, in a window's body */
+static void put_settings(page_t *b, bool starting, const char *note)
 {
 	settings_t s;
 	settings_load(&s);
-	page_t b;
-	page_start(&b, "Settings", NULL);
-	if (note) put(&b, "<p><b>%s</b></p>", note);
-	put(&b, "<form method=\"post\" action=\"/settings\"><label for=\"c\">Startup chime</label><div class=\"row\"><div>"
+	if (note) put(b, "<p><b>%s</b></p>", note);
+	put(b, "<form method=\"post\" action=\"/settings\"><label for=\"c\">Startup chime</label><div class=\"row\"><div>"
 	        "<select id=\"c\" name=\"chime\">");
 	for (int i = 0; settings_chimes[i].name; i++) {
-		put(&b, "<option value=\"%s\"%s>%s%s%s%s</option>", settings_chimes[i].file,
+		put(b, "<option value=\"%s\"%s>%s%s%s%s</option>", settings_chimes[i].file,
 		    strcmp(s.chime, settings_chimes[i].file) == 0 ? " selected" : "", settings_chimes[i].name,
 		    settings_chimes[i].year[0] ? " (" : "", settings_chimes[i].year, settings_chimes[i].year[0] ? ")" : "");
 	}
-	put(&b, "<option value=\"\"%s>None</option></select></div><button id=\"play\" type=\"button\">&#9654; Play</button></div>",
+	put(b, "<option value=\"\"%s>None</option></select></div><button id=\"play\" type=\"button\">&#9654; Play</button></div>",
 	    s.chime[0] ? "" : " selected");
 
-	put(&b, "<label for=\"z\">Time zone</label><select id=\"z\" name=\"tz\">");
+	put(b, "<label for=\"z\">Time zone</label><select id=\"z\" name=\"tz\">");
 	for (size_t i = 0; i < sizeof(tz_zones) / sizeof(tz_zones[0]); i++) {
-		put(&b, "<option%s>%s</option>", strcmp(s.tz_name, tz_zones[i][0]) == 0 ? " selected" : "", tz_zones[i][0]);
+		put(b, "<option%s>%s</option>", strcmp(s.tz_name, tz_zones[i][0]) == 0 ? " selected" : "", tz_zones[i][0]);
 	}
-	put(&b, "</select>");
+	put(b, "</select>");
 
-	put(&b, "<label class=\"check\"><input id=\"d\" name=\"dim_on\" type=\"checkbox\" value=\"1\"%s>Dim at night</label>"
+	put(b, "<label class=\"check\"><input id=\"d\" name=\"dim_on\" type=\"checkbox\" value=\"1\"%s>Dim at night</label>"
 	        "<div class=\"row\"><div><label for=\"f1\">From</label>", s.dim_on ? " checked" : "");
-	put_time(&b, "f1", "dim_from", s.dim_from);
-	put(&b, "</div><div><label for=\"f2\">Until</label>");
-	put_time(&b, "f2", "dim_until", s.dim_until);
-	put(&b, "</div></div><label for=\"l\">How dim</label>"
+	put_time(b, "f1", "dim_from", s.dim_from);
+	put(b, "</div><div><label for=\"f2\">Until</label>");
+	put_time(b, "f2", "dim_until", s.dim_until);
+	put(b, "</div></div><label for=\"l\">How dim</label>"
 	        "<input id=\"l\" name=\"dim_level\" type=\"range\" min=\"2\" max=\"100\" value=\"%d\">"
 	        "<p class=\"small\">Turning the dial at night still works; it holds until the next dimming time.</p>"
 	        "<button type=\"submit\">%s</button></form>"
@@ -336,7 +346,44 @@ static esp_err_t settings_page(httpd_req_t *req, bool starting, const char *note
 	    s.dim_level, starting ? "Start my Mac" : "Save", update_version(), update_status,
 	    s.tz_name[0] ? "" : "try{var z=Intl.DateTimeFormat().resolvedOptions().timeZone,e=document.getElementById(\"z\");"
 	                        "for(var i=0;i<e.options.length;i++)if(e.options[i].text===z)e.selectedIndex=i}catch(e){}");
+}
+
+
+static esp_err_t settings_page(httpd_req_t *req, bool starting, const char *note)
+{
+	page_t b;
+	page_start(&b, "Settings", NULL);
+	put_settings(&b, starting, note);
 	return page_send(req, &b);
+}
+
+/* Once the Mac runs: its screen beside the settings (web_screen.c, .js, .css) */
+extern const char web_screen_js[] asm("_binary_web_screen_js_start");
+extern const char web_screen_css[] asm("_binary_web_screen_css_start");
+
+static esp_err_t mac_page(httpd_req_t *req, const char *note)
+{
+	page_t b;
+	page_alloc(&b);
+	put(&b, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+	        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+	        "<meta name=\"color-scheme\" content=\"light\"><title>Macintosh Mini</title><style>%s%s</style></head><body>"
+	        "<div id=\"desk\"><div class=\"win\" id=\"mac\"><div class=\"bar\"><h1>Macintosh Mini</h1></div>"
+	        "<div id=\"shot\"><canvas id=\"scr\" width=\"640\" height=\"480\" tabindex=\"0\" aria-label=\"The Mac's screen\"></canvas>"
+	        "<div id=\"pill\"></div></div>"
+	        "<div class=\"tools\"><button id=\"restart\" type=\"button\">Restart</button>"
+	        "<button id=\"cmd\" type=\"button\">&#8984; Command</button><button id=\"fs\" type=\"button\">Full screen</button>"
+	        "<button id=\"kb\" type=\"button\">Keyboard</button></div></div>"
+	        "<div class=\"win\" id=\"set\"><div class=\"bar\"><h1>Settings</h1></div><div class=\"body\">",
+	    STYLE, web_screen_css);
+	put_settings(&b, false, note);
+	put(&b, "</div></div></div>"
+	        "<input id=\"kbin\" autocapitalize=\"off\" autocorrect=\"off\" autocomplete=\"off\" spellcheck=\"false\" aria-hidden=\"true\">"
+	        "<dialog id=\"ask\"><p>Restart your Mac? Anything not saved will be lost.</p>"
+	        "<div class=\"row\"><button id=\"no\" type=\"button\">Cancel</button><button id=\"yes\" type=\"button\">Restart</button></div></dialog>"
+	        "<script>%s</script></body></html>",
+	    web_screen_js);
+	return send_page(req, &b);
 }
 
 static esp_err_t all_set_page(httpd_req_t *req)
@@ -385,6 +432,7 @@ static esp_err_t home(httpd_req_t *req)
 	if (setup_state.active && !setup_state.rom_ok) return rom_page(req, NULL);
 	if (setup_state.active && setup_state.settings_needed && !setup_state.settings_done) return settings_page(req, true, NULL);
 	if (setup_state.active) return all_set_page(req);
+	if (web_screen_ready()) return mac_page(req, NULL);
 	return settings_page(req, false, NULL);
 }
 
@@ -532,6 +580,7 @@ static esp_err_t on_settings(httpd_req_t *req)
 		setup_state.settings_done = true;
 		return all_set_page(req);
 	}
+	if (web_screen_ready()) return mac_page(req, "Saved.");
 	return settings_page(req, false, "Saved.");
 }
 
@@ -565,6 +614,7 @@ void setup_web_start(void)
 		ESP_LOGE(TAG, "web server failed");
 		return;
 	}
+	web_screen_register(server);	/* before the catch-all below */
 	const httpd_uri_t uris[] = {
 		{.uri = "/connect", .method = HTTP_POST, .handler = on_connect},
 		{.uri = "/erase", .method = HTTP_POST, .handler = on_erase},

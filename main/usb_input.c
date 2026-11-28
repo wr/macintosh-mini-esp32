@@ -69,6 +69,17 @@ static const uint8_t usage_to_mac[0x68] = {
 static const uint8_t modifier_to_mac[4] = {0x36, 0x38, 0x3a, 0x37};
 #define MAC_CAPS_LOCK 0x39
 
+/* For the web page, which sends USB key codes too: the Mac key for a USB
+ * usage, modifiers (0xe0-0xe7) included, or -1. Caps lock is passed through as
+ * is: browsers already send it down while locked, as a Mac's key stays. */
+int usb_usage_to_mac(int usage)
+{
+	if (usage >= 0xe0 && usage <= 0xe7) return modifier_to_mac[usage & 3];
+	if (usage == HID_KEY_CAPS_LOCK) return MAC_CAPS_LOCK;
+	if (usage < 0 || usage >= (int)sizeof(usage_to_mac) || usage_to_mac[usage] == 0xff) return -1;
+	return usage_to_mac[usage];
+}
+
 static int mouse_x = SCREEN_W / 2, mouse_y = SCREEN_H / 2;
 static uint8_t last_keys[6], last_mods;
 static bool caps_locked;
