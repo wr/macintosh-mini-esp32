@@ -32,7 +32,7 @@
     var aw, ah, side = innerWidth - 430 >= 640;
     if (full) { aw = innerWidth; ah = innerHeight; }
     else if (side) { aw = innerWidth - 430; ah = innerHeight - 160; }
-    else { aw = Math.min(innerWidth, document.documentElement.clientWidth) - (innerWidth > 700 ? 88 : 68); ah = Infinity; }
+    else { aw = Math.min(innerWidth, document.documentElement.clientWidth) - (innerWidth > 700 ? 76 : 56); ah = Infinity; }
     desk.className = side || full ? "side" : "stack";
     var s = Math.min(aw / W, ah / H);
     if (s >= 1) s = Math.floor(s);
