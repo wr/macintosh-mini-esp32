@@ -24,8 +24,11 @@
 
 static const char *TAG = "lcd";
 
-/* Timing from Waveshare's 28DPI-DTBO overlays: 26.88 MHz, 640 x 700, ~60 Hz */
-#define LCD_PCLK_HZ 26880000
+/* Timing from Waveshare's 28DPI-DTBO overlays: 640 x 700 clocks a frame, porches included.
+ * They ask for a 26.88 MHz pixel clock (60 Hz). The P4 makes it from 160 MHz, and for that
+ * the driver picks 160 / 6 = 26.67 MHz (59.5 Hz, counted on a Mini), so ask for 26.67 MHz:
+ * the panel runs exactly as before and the start-up log says what it really gets. */
+#define LCD_PCLK_HZ 26666667
 
 #define PIN_PCLK 47
 #define PIN_DE 48
