@@ -14,6 +14,7 @@
 #include "net.h"
 #include "tz_zones.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,6 +67,9 @@ void settings_load(settings_t *s)
 	if (nvs_get_u8(h, "dim_level", &u8) == ESP_OK) s->dim_level = u8;
 	if (nvs_get_u8(h, "saved", &u8) == ESP_OK) s->saved = u8;
 	nvs_close(h);
+	if (s->dim_from >= 24 * 60 && s->dim_from != DIM_SUNSET) s->dim_from = 22 * 60;
+	if (s->dim_until >= 24 * 60 && s->dim_until != DIM_SUNRISE) s->dim_until = 7 * 60;
+	if (s->dim_level > 100) s->dim_level = 20;
 }
 
 const char *settings_tz_rule(const char *tz_name)
@@ -92,6 +96,15 @@ int settings_tz_index(const char *tz_name)
 	return -1;
 }
 
+/* "22:00", "sunset" or "sunrise", for the log */
+static const char *dim_time(int t, char *out, size_t size)
+{
+	if (t == DIM_SUNSET) return "sunset";
+	if (t == DIM_SUNRISE) return "sunrise";
+	snprintf(out, size, "%02d:%02d", t / 60 % 24, t % 60);
+	return out;
+}
+
 bool settings_save(const settings_t *s)
 {
 	nvs_handle_t h;
@@ -104,9 +117,10 @@ bool settings_save(const settings_t *s)
 	const char *rule = settings_tz_rule(s->tz_name);
 	if (ok && rule) net_set_timezone(rule);
 	dim_changed = true;
-	ESP_LOGI(TAG, "saved: chime %s, zone %s, dimming %s %02d:%02d-%02d:%02d at %d%%", s->chime[0] ? s->chime : "none",
-	         s->tz_name, s->dim_on ? "on" : "off", s->dim_from / 60, s->dim_from % 60, s->dim_until / 60,
-	         s->dim_until % 60, s->dim_level);
+	char from[8], until[8];
+	ESP_LOGI(TAG, "saved: chime %s, zone %s, dimming %s %s-%s at %d%%", s->chime[0] ? s->chime : "none", s->tz_name,
+	         s->dim_on ? "on" : "off", dim_time(s->dim_from, from, sizeof(from)),
+	         dim_time(s->dim_until, until, sizeof(until)), s->dim_level);
 	return ok;
 }
 
@@ -207,12 +221,96 @@ const char *settings_chime_path(char *path, size_t size, bool wait, char *why, s
 	return NULL;
 }
 
+/* ---------------------------------------------------------------- sunset and sunrise */
+
+/* The zone's place from tz_zones.h, in degrees */
+static bool tz_place(const char *tz_name, double *lat, double *lon)
+{
+	int i = settings_tz_index(tz_name);
+	if (i < 0 || tz_places[i][0] == TZ_NO_PLACE) return false;
+	*lat = tz_places[i][0] / 100.0;
+	*lon = tz_places[i][1] / 100.0;
+	return true;
+}
+
+bool settings_tz_has_place(const char *tz_name)
+{
+	double lat, lon;
+	return tz_place(tz_name, &lat, &lon);
+}
+
+/* Days from 1970-01-01 to a date (Howard Hinnant's days_from_civil) */
+static long days_from_civil(int y, int m, int d)
+{
+	y -= m <= 2;
+	long era = (y >= 0 ? y : y - 399) / 400;
+	long yoe = y - era * 400;
+	long doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+	long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	return era * 146097 + doe - 719468;
+}
+
+#define J2000 946728000L	/* 2000-01-01 12:00 UTC */
+
+/* Sunrise and sunset on a day (days after 2000-01-01), as days after J2000.
+ * The sunrise equation with NOAA's corrections, as the Pi build works it out
+ * (maclock-build/brightness_control.py): good to a couple of minutes. False
+ * when the sun doesn't cross the horizon that day. */
+static bool sun_events(double lat, double lon, long day, double *rise, double *set)
+{
+	const double rad = M_PI / 180;
+	double n = day - lon / 360;
+	double m = fmod(357.5291 + 0.98560028 * n, 360);
+	double c = 1.9148 * sin(m * rad) + 0.0200 * sin(2 * m * rad) + 0.0003 * sin(3 * m * rad);
+	double l = fmod(m + c + 180 + 102.9372, 360);
+	double transit = n + 0.0053 * sin(m * rad) - 0.0069 * sin(2 * l * rad);
+	double decl = asin(sin(l * rad) * sin(23.4397 * rad));
+	/* -0.833 degrees: the sun's upper edge at the horizon, through the air */
+	double cos_h = (sin(-0.833 * rad) - sin(lat * rad) * sin(decl)) / (cos(lat * rad) * cos(decl));
+	if (cos_h < -1 || cos_h > 1) return false;
+	double half = acos(cos_h) / rad / 360;
+	*rise = transit - half;
+	*set = transit + half;
+	return true;
+}
+
+/* Sunset (or sunrise) on today + offset, in local minutes after midnight, or -1 */
+static int sun_minutes(const char *tz_name, bool sunset, int offset)
+{
+	double lat, lon, rise, set;
+	if (!net_clock_set() || !tz_place(tz_name, &lat, &lon)) return -1;
+	time_t now = time(NULL);
+	struct tm local;
+	localtime_r(&now, &local);
+	long day = days_from_civil(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday) - 10957 + offset;
+	if (!sun_events(lat, lon, day, &rise, &set)) return -1;
+	time_t t = J2000 + (time_t)llround((sunset ? set : rise) * 86400);
+	localtime_r(&t, &local);
+	return local.tm_hour * 60 + local.tm_min;
+}
+
+bool settings_sun_times(const char *tz_name, int *sunset, int *sunrise)
+{
+	*sunset = sun_minutes(tz_name, true, 0);
+	*sunrise = sun_minutes(tz_name, false, 1);
+	return *sunset >= 0 && *sunrise >= 0;
+}
+
 /* ---------------------------------------------------------------- night dimming */
 
 static bool in_window(int now, int from, int until)
 {
 	if (from == until) return false;
 	return from < until ? (now >= from && now < until) : (now >= from || now < until);
+}
+
+/* A dimming time as today's clock time. Where sunset and sunrise aren't known
+ * (no place for the zone, or the sun stays up or down all day), 19:00 and 07:00. */
+static int clock_time(int t, const char *tz_name)
+{
+	if (t == DIM_SUNSET) return (t = sun_minutes(tz_name, true, 0)) >= 0 ? t : 19 * 60;
+	if (t == DIM_SUNRISE) return (t = sun_minutes(tz_name, false, 0)) >= 0 ? t : 7 * 60;
+	return t;
 }
 
 static void dimmer_task(void *arg)
@@ -228,7 +326,8 @@ static void dimmer_task(void *arg)
 		struct tm local;
 		localtime_r(&t, &local);
 		int now = local.tm_hour * 60 + local.tm_min;
-		int night = s.saved && s.dim_on && in_window(now, s.dim_from, s.dim_until);
+		int night = s.saved && s.dim_on &&
+		            in_window(now, clock_time(s.dim_from, s.tz_name), clock_time(s.dim_until, s.tz_name));
 		if (dim_changed && !night && was == 1 && day_level >= 0) {
 			board_controls_set_level(day_level);	/* dimming was turned off or moved */
 			was = 0;

@@ -72,13 +72,15 @@ static void refresh(void)
 	s.dim_until = set.dim_until;
 	s.dim_level = set.dim_level;
 	s.tz = settings_tz_index(set.tz_name);
+	s.tz_has_place = settings_tz_has_place(set.tz_name);
+	settings_sun_times(set.tz_name, &s.sunset, &s.sunrise);
 	taskENTER_CRITICAL(&lock);
 	/* A change that arrived meanwhile shows until it's saved */
 	if (changed & CHANGED_CHIME) s.chime = state.chime;
 	if (changed & CHANGED_DIM) s.dim_on = state.dim_on;
 	if (changed & CHANGED_TIMES) s.dim_from = state.dim_from, s.dim_until = state.dim_until;
 	if (changed & CHANGED_LEVEL) s.dim_level = state.dim_level;
-	if (changed & CHANGED_TZ) s.tz = state.tz;
+	if (changed & CHANGED_TZ) s.tz = state.tz, s.tz_has_place = state.tz_has_place;
 	state = s;
 	taskEXIT_CRITICAL(&lock);
 }
@@ -172,20 +174,21 @@ void mac_link_set_dim(bool on)
 
 void mac_link_set_dim_times(int from, int until)
 {
-	if (from < 0 || from >= 24 * 60 || until < 0 || until >= 24 * 60) return;
+	if (from < 0 || (from >= 24 * 60 && from != DIM_SUNSET) || until < 0 || (until >= 24 * 60 && until != DIM_SUNRISE)) return;
 	CHANGE(CHANGED_TIMES, (state.dim_from = from, state.dim_until = until));
 }
 
 void mac_link_set_dim_level(int level)
 {
-	if (level < 2 || level > 100) return;
+	if (level < 0 || level > 100) return;
 	CHANGE(CHANGED_LEVEL, state.dim_level = level);
 }
 
 void mac_link_set_tz(int tz)
 {
 	if (!settings_tz_name(tz)) return;
-	CHANGE(CHANGED_TZ, state.tz = tz);
+	bool place = settings_tz_has_place(settings_tz_name(tz));
+	CHANGE(CHANGED_TZ, (state.tz = tz, state.tz_has_place = place));
 }
 
 void mac_link_play_chime(int chime)

@@ -1,15 +1,15 @@
 /*
- * MiniStatus.c - the Macintosh Mini's battery and Wi-Fi in the Mac OS menu bar
+ * MiniStatus.c - Maclock Status: the Mini's battery and Wi-Fi in the menu bar
  *
  * A system extension for Mac OS 8.1 on the Mini (not tried on other systems).
  * It draws a battery and a Wi-Fi fan to the left of the menu bar clock, and
  * clicking them opens a menu with the Mini's quick settings.
  *
- * The Mini's firmware answers on the Mac's modem port (main/serial_esp32.cpp):
- * this asks it for the status every two seconds and sends it the changes. On
- * a Mac that isn't a Mini the port doesn't answer, and this does nothing.
+ * The Mini answers on the Mac's modem port (../MiniLink.h): this asks for the
+ * status every two seconds and sends the changes. On a Mac that isn't a Mini
+ * nothing answers when it starts, and it closes the port and does nothing.
  *
- * Its Settings item opens the Macintosh Mini control panel (mac/MiniPanel).
+ * Its Maclock Setup item opens the control panel (mac/MiniPanel).
  *
  * Mac OS has no way for an extension to add a menu bar item, so this does what
  * menu bar clocks did: it patches DrawMenuBar to draw itself after the menu bar,
@@ -42,6 +42,8 @@ enum {
 	kPad = 6,
 	kCheckTicks = 30,	/* how often the event filter looks */
 	kPollTicks = 120,	/* how often it asks the Mini */
+	kRetryTicks = 1200,	/* how often after it stopped answering */
+	kHelloTicks = 180,	/* how long the first answer may take: on the Pi a program starts */
 
 	/* Not in Multiversal Interfaces */
 	kOnSystemDisk = -32768,
@@ -65,6 +67,7 @@ static Point gProbe;	/* a pixel it drew dark, to see whether it's still there */
 static Boolean gShown, gBusy, gPending;
 static RgnHandle gSavedClip;	/* in the system heap, made once */
 static unsigned long gLastCheck, gLastPoll;
+static Boolean gAnswering = true;
 
 /* 15 x 11, one bit a pixel: the dot, then the arcs from the inside out */
 static const unsigned short kWiFiBits[4][11] = {
@@ -90,9 +93,9 @@ static const RGBColor kFaint = {0x9999, 0x9999, 0x9999};
 static Boolean ReadState(void)
 {
 	MiniState s;
-	if (LinkStatus(kStatusCall, &s, sizeof(s)) != noErr || s.version != kLinkVersion) return false;
-	gState = s;
-	return true;
+	gAnswering = LinkStatus(kStatusCall, &s, sizeof(s), NULL) == noErr && s.version == kLinkVersion;
+	if (gAnswering) gState = s;
+	return gAnswering;
 }
 
 /* GetFrontProcess isn't in Multiversal Interfaces */
@@ -410,7 +413,7 @@ static short ChimeCount(void)
 	return gChimeNames[0] < gState.chimeCount ? gChimeNames[0] : gState.chimeCount;
 }
 
-/* The Macintosh Mini control panel, in the Control Panels folder under any name */
+/* The Maclock Setup control panel, in the Control Panels folder under any name */
 static Boolean FindPanel(FSSpec *spec)
 {
 	short vRef, i;
@@ -494,7 +497,7 @@ static MenuHandle BuildMenus(MenuHandle *chimes)
 	AppendMenu(m, "\pDim the Screen at Night");
 	CheckItem(m, ++item, (gState.flags & kDimOn) != 0);
 	AppendMenu(m, "\p(-");
-	AppendMenu(m, "\pMacintosh Mini Settings\xC9");
+	AppendMenu(m, "\pMaclock Setup\xC9");
 
 	for (i = 1; i <= count; i++) {
 		AppendMenu(c, "\px");
@@ -605,7 +608,7 @@ __attribute__((used)) void GNEHook(void)
 		return;
 	}
 	now = TickCount();
-	if (now - gLastPoll >= kPollTicks) {
+	if (now - gLastPoll >= (gAnswering ? kPollTicks : kRetryTicks)) {
 		gLastPoll = now;
 		changed = ReadState() && (gState.flags != gDrawn.flags || gState.battery != gDrawn.battery ||
 		                          gState.rssi != gDrawn.rssi);
@@ -638,11 +641,9 @@ __asm__(
  * doesn't run this code's old copy, and close the modem port. */
 static pascal void ShutDown(void)
 {
-	ParamBlockRec pb = {0};
 	gBusy = true;
 	if (*(long *)0x029A == (long)MyGNEFilter) *(long *)0x029A = gOldGNE;
-	pb.ioParam.ioRefNum = gRef;
-	PBCloseSync(&pb);
+	CloseLink();
 }
 
 /* _GetToolTrapAddress and _SetToolTrapAddress: trap number in D0, address in A0 */
@@ -670,12 +671,23 @@ void _start(void)
 	SetZone(LMGetSysZone());
 	RETRO68_RELOCATE();
 
-	/* Not a Mini, or its firmware is too old to answer: stay out of the way */
-	if (OpenLink() != noErr || !ReadState()) {
+	/* Not a Mini, or one too old to answer: let go of the port and stay out of the way */
+	if (OpenLink() != noErr) {
 		SetZone(savedZone);
 		return;
 	}
-	if (LinkStatus(kChimesCall, gChimeNames, sizeof(gChimeNames)) != noErr) gChimeNames[0] = 0;
+	{
+		unsigned short n;
+		MiniState s;
+		if (LinkAsk(kStatusCall, 0, 0, 0, &s, sizeof(s), &n, kHelloTicks) != noErr || n < sizeof(s) ||
+		    s.version != kLinkVersion) {
+			CloseLink();
+			SetZone(savedZone);
+			return;
+		}
+		gState = s;
+	}
+	if (LinkStatus(kChimesCall, gChimeNames, sizeof(gChimeNames), NULL) != noErr) gChimeNames[0] = 0;
 
 	gSavedClip = NewRgn();
 	if (!gSavedClip) {

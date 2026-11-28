@@ -2,36 +2,12 @@
  * serial_esp32.cpp - the Mac's serial ports
  *
  * Nothing is wired to them. The modem port is the Mini's own instead: software
- * in Mac OS (the Mini Status extension, mac/) opens .AOut and uses private
- * Status and Control calls to read the Mini's status and change its settings.
- * Upstream's serial.cpp passes every call it doesn't handle itself to the port.
- *
- *   Status 'MS'  csParam: buffer (long), size (word) -> the status block below
- *   Status 'MC'  csParam: buffer, size -> chime count (byte), then each name
- *                (Pascal strings), in the order the Control call numbers them
- *   Status 'MP'  csParam: buffer, size -> the settings block below
- *   Status 'MZ'  csParam: buffer, size -> time zone count (word), then each
- *                name ("America/New_York", Pascal strings) in the order the
- *                Control call numbers them, from 0
- *   Control 'Mc' csParam: chime (word), 1 to the count, 0 for none
- *   Control 'Md' csParam: night dimming (word), 0 or 1
- *   Control 'Mt' csParam: dimming from, until (words, minutes after midnight)
- *   Control 'Ml' csParam: how dim (word), 2 to 100
- *   Control 'Mz' csParam: time zone (word), from the 'MZ' list
- *   Control 'Mb' csParam: brightness (word), 2 to 100, as if the dial turned
- *   Control 'Mp' csParam: chime to play now (word), 1 to the count
- *
- * The status block, big-endian: version (word, 1), flags (word: 1 battery
- * reading, 2 charging, 4 battery made up, 8 Wi-Fi connected, 16 night dimming),
- * battery % (word), Wi-Fi signal in dBm (word), chime (word), chime count
- * (word), network name (Str32, then a pad byte), IP address (Str15). 62 bytes.
- *
- * The settings block, big-endian: version (word, 1), brightness (word), flags
- * (word: 16 night dimming), dimming from, until (words, minutes after
- * midnight), how dim (word), time zone (word, -1 for none), time zone count
- * (word), chime (word), chime count (word), software version (Str15), update
- * news (Str95: "Version 0.2.0 installs the next time the Mini starts." or
- * empty). 132 bytes.
+ * in Mac OS (Maclock Status and Maclock Setup, mac/) writes requests to it and
+ * reads the replies, to show the Mini's status and change its settings. The
+ * requests, the replies and every block are described in mac/MiniLink.h; the
+ * Pi build answers the same ones from a program on its emulator's modem port.
+ * Each request is answered as soon as it's written, so a reply is always
+ * waiting by the time the Mac asks how many bytes there are.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -44,6 +20,8 @@
 
 #include <string.h>
 
+#include "esp_attr.h"
+
 #include "board_controls.h"
 #include "mac_link.h"
 #include "serial_esp32.h"
@@ -53,18 +31,20 @@
 enum {
 	kStatus = 0x4D53,	/* 'MS' */
 	kChimes = 0x4D43,	/* 'MC' */
-	kSetChime = 0x4D63,	/* 'Mc' */
-	kSetDim = 0x4D64,	/* 'Md' */
 	kSettings = 0x4D50,	/* 'MP' */
 	kZones = 0x4D5A,	/* 'MZ' */
+	kSetChime = 0x4D63,	/* 'Mc' */
+	kSetDim = 0x4D64,	/* 'Md' */
 	kSetTimes = 0x4D74,	/* 'Mt' */
 	kSetLevel = 0x4D6C,	/* 'Ml' */
 	kSetZone = 0x4D7A,	/* 'Mz' */
 	kSetBrightness = 0x4D62,	/* 'Mb' */
 	kPlayChime = 0x4D70,	/* 'Mp' */
 	kVersion = 1,
+	kRequestSize = 10,
 	kStatusSize = 62,
-	kSettingsSize = 132
+	kSettingsSize = 136,
+	kReplyMax = 12 * 1024	/* the time zone names are the longest, about 7 KB */
 };
 
 /* The printer port: nothing there */
@@ -78,16 +58,28 @@ public:
 	int16 close(void) { return noErr; }
 };
 
+/* The reply being read, in PSRAM: the Mac reads it in pieces */
+EXT_RAM_BSS_ATTR static uint8 reply[kReplyMax];
+static uint32 reply_len, reply_pos;
+static uint8 request[kRequestSize];
+static int request_len;
+
 /* The modem port: the Mini */
 class MiniPort : public SERDPort {
 public:
-	int16 open(uint16 config) { return noErr; }
-	int16 prime_in(uint32 pb, uint32 dce) { return readErr; }
-	int16 prime_out(uint32 pb, uint32 dce) { return writErr; }
+	int16 open(uint16 config);
+	int16 prime_in(uint32 pb, uint32 dce);
+	int16 prime_out(uint32 pb, uint32 dce);
 	int16 control(uint32 pb, uint32 dce, uint16 code);
 	int16 status(uint32 pb, uint32 dce, uint16 code);
-	int16 close(void) { return noErr; }
+	int16 close(void);
 };
+
+static void clear(void)
+{
+	reply_len = reply_pos = 0;
+	request_len = 0;
+}
 
 static void put16(uint8 *p, int v)
 {
@@ -104,127 +96,188 @@ static int put_pstr(uint8 *p, const char *s, int max)
 	return n + 1;
 }
 
-/* The buffer named in csParam, if it's in the Mac's RAM */
-static bool buffer(uint32 pb, uint32 *addr, uint32 *size)
+/* The data of a status request, into p (room for kReplyMax); its length, or -1
+ * for a code that isn't a status request */
+static int status_block(int code, uint8 *p)
 {
-	*addr = ReadMacInt32(pb + csParam);
-	*size = ReadMacInt16(pb + csParam + 4);
-	return *addr >= RAMBaseMac && *size <= RAMSize && *addr - RAMBaseMac <= RAMSize - *size;
+	mac_link_state_t s;
+	if (code == kStatus) {
+		mac_link_get(&s);
+		memset(p, 0, kStatusSize);
+		put16(p, kVersion);
+		put16(p + 2, (s.battery >= 0 ? 1 : 0) | (s.charging ? 2 : 0) | (s.battery_made_up ? 4 : 0) |
+		                 (s.wifi ? 8 : 0) | (s.dim_on ? 16 : 0));
+		put16(p + 4, s.battery);
+		put16(p + 6, s.rssi);
+		put16(p + 8, s.chime);
+		put16(p + 10, mac_link_chime_count());
+		put_pstr(p + 12, s.ssid, 32);
+		put_pstr(p + 46, s.ip, 15);
+		return kStatusSize;
+	}
+	if (code == kChimes) {
+		int count = mac_link_chime_count(), at = 1;
+		p[0] = 0;
+		for (int i = 1; i <= count && at + 64 <= kReplyMax; i++, p[0]++) {
+			char name[64];
+			mac_link_chime_name(i, name, sizeof(name));
+			at += put_pstr(p + at, name, 63);
+		}
+		return at;
+	}
+	if (code == kSettings) {
+		mac_link_get(&s);
+		memset(p, 0, kSettingsSize);
+		put16(p, kVersion);
+		put16(p + 2, board_controls_level());
+		put16(p + 4, (s.dim_on ? 16 : 0) | (s.tz_has_place ? 32 : 0));
+		put16(p + 6, s.dim_from);
+		put16(p + 8, s.dim_until);
+		put16(p + 10, s.dim_level);
+		put16(p + 12, s.tz);
+		put16(p + 14, settings_tz_count());
+		put16(p + 16, s.chime);
+		put16(p + 18, mac_link_chime_count());
+		put_pstr(p + 20, update_version(), 15);
+		put_pstr(p + 36, update_status, 95);
+		put16(p + 132, s.sunset);
+		put16(p + 134, s.sunrise);
+		return kSettingsSize;
+	}
+	if (code == kZones) {
+		int count = settings_tz_count(), at = 2;
+		for (int i = 0; i < count && at + 256 <= kReplyMax; i++) at += put_pstr(p + at, settings_tz_name(i), 255);
+		put16(p, count);
+		return at;
+	}
+	return -1;
+}
+
+/* A set request's result: 0 done, paramErr for a value out of range, or 1 for
+ * a code that isn't a set request */
+static int set(int code, int v, int v2)
+{
+	switch (code) {
+	case kSetChime:
+		if (v < 0 || v > mac_link_chime_count()) return paramErr;
+		mac_link_set_chime(v);
+		return 0;
+	case kSetDim:
+		mac_link_set_dim(v != 0);
+		return 0;
+	case kSetTimes:
+		if (v < 0 || (v >= 24 * 60 && v != DIM_SUNSET) || v2 < 0 || (v2 >= 24 * 60 && v2 != DIM_SUNRISE)) return paramErr;
+		mac_link_set_dim_times(v, v2);
+		return 0;
+	case kSetLevel:
+		if (v < 0 || v > 100) return paramErr;
+		mac_link_set_dim_level(v);
+		return 0;
+	case kSetZone:
+		if (!settings_tz_name(v)) return paramErr;
+		mac_link_set_tz(v);
+		return 0;
+	case kSetBrightness:
+		if (v < 2 || v > 100) return paramErr;
+		board_controls_set_level(v);
+		return 0;
+	case kPlayChime:
+		if (v < 1 || v > mac_link_chime_count()) return paramErr;
+		mac_link_play_chime(v);
+		return 0;
+	}
+	return 1;
+}
+
+/* A whole request has come in: its reply replaces anything not yet read */
+static void answer(void)
+{
+	int code = (request[2] << 8) | request[3];
+	int16 v = (int16)((request[4] << 8) | request[5]), v2 = (int16)((request[6] << 8) | request[7]);
+	uint8 *data = reply + 6;
+	int n = status_block(code, data);
+	if (n < 0) {
+		int result = set(code, v, v2);
+		n = result == 1 ? 0 : 2;
+		if (n) put16(data, result);
+	}
+	reply[0] = 'M';
+	reply[1] = 'i';
+	put16(reply + 2, code);
+	put16(reply + 4, n);
+	reply_len = 6 + n;
+	reply_pos = 0;
+}
+
+/* Bytes from the Mac: requests, with anything before 'M' 'i' skipped */
+static void take(uint8 b)
+{
+	if ((request_len == 0 && b != 'M') || (request_len == 1 && b != 'i')) {
+		request_len = b == 'M' ? 1 : 0;
+		return;
+	}
+	request[request_len++] = b;
+	if (request_len == kRequestSize) {
+		answer();
+		request_len = 0;
+	}
+}
+
+int16 MiniPort::open(uint16 config)
+{
+	clear();
+	return noErr;
+}
+
+int16 MiniPort::close(void)
+{
+	clear();
+	return noErr;
+}
+
+int16 MiniPort::prime_out(uint32 pb, uint32 dce)
+{
+	uint32 buf = ReadMacInt32(pb + ioBuffer), n = ReadMacInt32(pb + ioReqCount);
+	if (buf < RAMBaseMac || n > RAMSize || buf - RAMBaseMac > RAMSize - n) return paramErr;
+	for (uint32 i = 0; i < n; i++) take(ReadMacInt8(buf + i));
+	WriteMacInt32(pb + ioActCount, n);
+	return noErr;
+}
+
+/* Reads what's waiting, up to what was asked for. A Mac program that asks for
+ * more than SerGetBuf said is there gets what there is rather than waiting. */
+int16 MiniPort::prime_in(uint32 pb, uint32 dce)
+{
+	uint32 buf = ReadMacInt32(pb + ioBuffer), n = ReadMacInt32(pb + ioReqCount);
+	if (buf < RAMBaseMac || n > RAMSize || buf - RAMBaseMac > RAMSize - n) return paramErr;
+	uint32 have = reply_len - reply_pos;
+	if (n > have) n = have;
+	Host2Mac_memcpy(buf, reply + reply_pos, n);
+	reply_pos += n;
+	WriteMacInt32(pb + ioActCount, n);
+	return noErr;
 }
 
 int16 MiniPort::status(uint32 pb, uint32 dce, uint16 code)
 {
-	uint32 addr, size;
-	if (code == kStatus) {
-		if (!buffer(pb, &addr, &size)) return paramErr;
-		mac_link_state_t s;
-		mac_link_get(&s);
-		uint8 b[kStatusSize] = {0};
-		put16(b, kVersion);
-		put16(b + 2, (s.battery >= 0 ? 1 : 0) | (s.charging ? 2 : 0) | (s.battery_made_up ? 4 : 0) |
-		                 (s.wifi ? 8 : 0) | (s.dim_on ? 16 : 0));
-		put16(b + 4, s.battery);
-		put16(b + 6, s.rssi);
-		put16(b + 8, s.chime);
-		put16(b + 10, mac_link_chime_count());
-		put_pstr(b + 12, s.ssid, 32);
-		put_pstr(b + 46, s.ip, 15);
-		Host2Mac_memcpy(addr, b, size < kStatusSize ? size : kStatusSize);
+	if (code == kSERDInputCount) {
+		WriteMacInt32(pb + csParam, reply_len - reply_pos);
 		return noErr;
 	}
-	if (code == kChimes) {
-		if (!buffer(pb, &addr, &size)) return paramErr;
-		uint8 b[512];
-		int count = mac_link_chime_count(), at = 1;
-		b[0] = 0;
-		for (int i = 1; i <= count && at + 64 <= (int)sizeof(b); i++, b[0]++) {
-			char name[64];
-			mac_link_chime_name(i, name, sizeof(name));
-			at += put_pstr(b + at, name, 63);
-		}
-		if ((uint32)at > size) return paramErr;
-		Host2Mac_memcpy(addr, b, at);
-		return noErr;
-	}
-	if (code == kSettings) {
-		if (!buffer(pb, &addr, &size)) return paramErr;
-		mac_link_state_t s;
-		mac_link_get(&s);
-		uint8 b[kSettingsSize] = {0};
-		put16(b, kVersion);
-		put16(b + 2, board_controls_level());
-		put16(b + 4, s.dim_on ? 16 : 0);
-		put16(b + 6, s.dim_from);
-		put16(b + 8, s.dim_until);
-		put16(b + 10, s.dim_level);
-		put16(b + 12, s.tz);
-		put16(b + 14, settings_tz_count());
-		put16(b + 16, s.chime);
-		put16(b + 18, mac_link_chime_count());
-		put_pstr(b + 20, update_version(), 15);
-		put_pstr(b + 36, update_status, 95);
-		Host2Mac_memcpy(addr, b, size < kSettingsSize ? size : kSettingsSize);
-		return noErr;
-	}
-	if (code == kZones) {
-		if (!buffer(pb, &addr, &size)) return paramErr;
-		int count = settings_tz_count();
-		uint32 need = 2;
-		for (int i = 0; i < count; i++) need += 1 + strnlen(settings_tz_name(i), 255);
-		if (need > size) return paramErr;
-		uint8 b[258];
-		put16(b, count);
-		Host2Mac_memcpy(addr, b, 2);
-		addr += 2;
-		for (int i = 0; i < count; i++) {
-			int n = put_pstr(b, settings_tz_name(i), 255);
-			Host2Mac_memcpy(addr, b, n);
-			addr += n;
-		}
+	if (code == kSERDStatus) {
+		uint32 p = pb + csParam;
+		for (int i = 0; i < 6; i++) WriteMacInt8(p + i, 0);
+		WriteMacInt8(p + staModemStatus, dsrEvent | dcdEvent | ctsEvent);
 		return noErr;
 	}
 	return statusErr;
 }
 
+/* Speed, handshaking and the like mean nothing here; KillIO drops what's waiting */
 int16 MiniPort::control(uint32 pb, uint32 dce, uint16 code)
 {
-	int16 value = (int16)ReadMacInt16(pb + csParam);
-	if (code == kSetChime) {
-		if (value < 0 || value > mac_link_chime_count()) return paramErr;
-		mac_link_set_chime(value);
-		return noErr;
-	}
-	if (code == kSetDim) {
-		mac_link_set_dim(value != 0);
-		return noErr;
-	}
-	if (code == kSetTimes) {
-		int16 until = (int16)ReadMacInt16(pb + csParam + 2);
-		if (value < 0 || value >= 24 * 60 || until < 0 || until >= 24 * 60) return paramErr;
-		mac_link_set_dim_times(value, until);
-		return noErr;
-	}
-	if (code == kSetLevel) {
-		if (value < 2 || value > 100) return paramErr;
-		mac_link_set_dim_level(value);
-		return noErr;
-	}
-	if (code == kSetZone) {
-		if (!settings_tz_name(value)) return paramErr;
-		mac_link_set_tz(value);
-		return noErr;
-	}
-	if (code == kSetBrightness) {
-		if (value < 2 || value > 100) return paramErr;
-		board_controls_set_level(value);
-		return noErr;
-	}
-	if (code == kPlayChime) {
-		if (value < 1 || value > mac_link_chime_count()) return paramErr;
-		mac_link_play_chime(value);
-		return noErr;
-	}
-	return controlErr;
+	if (code == 1) clear();
+	return noErr;
 }
 
 void SerialInit(void)
@@ -245,6 +298,7 @@ void SerialReset(void)
 		p->is_open = p->read_pending = p->write_pending = p->read_done = p->write_done = false;
 		p->input_dt = p->output_dt = 0;
 	}
+	clear();
 }
 
 void SerialExit(void)
