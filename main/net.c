@@ -340,6 +340,15 @@ int net_scan(char names[][33], int max)
 	return n;
 }
 
+bool net_signal(char *ssid, size_t size, int *rssi)
+{
+	wifi_ap_record_t ap;
+	if (!connected || updating_radio || esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return false;
+	strlcpy(ssid, (char *)ap.ssid, size);
+	*rssi = ap.rssi;
+	return true;
+}
+
 int net_status(char *out, int size)
 {
 	time_t now = time(NULL);

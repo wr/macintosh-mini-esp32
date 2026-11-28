@@ -26,6 +26,7 @@
 #include "setup.h"
 #include "update.h"
 #include "usb_input.h"
+#include "mac_link.h"
 #include "adb.h"
 
 #include <dirent.h>
@@ -288,6 +289,7 @@ extern "C" void app_main(void)
 	audio_board_init();
 	setup_run(setup_requested());
 	settings_start_dimmer();
+	mac_link_start();
 
 	char chime[96];
 	if (settings_chime_path(chime, sizeof(chime), false, NULL, 0)) audio_play_chime(chime);
