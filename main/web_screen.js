@@ -106,17 +106,28 @@
     }
   }
 
+  // The Mini says something at least every 2 s; a board that restarts never
+  // closes the connection, so silence is how the page knows it's gone
+  var heard = 0;
   function connect() {
     ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/screen");
     ws.binaryType = "arraybuffer";
-    ws.onopen = function () { if (wanted) send("use"); };
-    ws.onmessage = function (m) { if (typeof m.data === "string") state(m.data); else screen(m.data); };
-    ws.onclose = function () {
-      using = false; mac.classList.remove("using"); cmdUp();
-      show(LOST);
-      setTimeout(connect, 2000);
+    heard = performance.now();
+    ws.onopen = function () { heard = performance.now(); if (wanted) send("use"); };
+    ws.onmessage = function (m) {
+      heard = performance.now();
+      if (m.data === ".") return;
+      if (typeof m.data === "string") state(m.data); else screen(m.data);
     };
+    ws.onclose = lost;
   }
+  function lost() {
+    if (ws) { ws.onclose = ws.onmessage = null; try { ws.close(); } catch (e) {} ws = null; }
+    using = false; mac.classList.remove("using"); cmdUp();
+    show(LOST);
+    setTimeout(connect, 2000);
+  }
+  setInterval(function () { if (ws && performance.now() - heard > 6000) lost(); }, 1000);
 
   function take() { send("use"); }
 

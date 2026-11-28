@@ -17,7 +17,8 @@
  *           [256 RGB triples], runs x (u16 first row, u16 rows), then the
  *           rows' pixels, run after run. Little-endian.
  *   text    "using" (this page has the Mac), "watching", "taken" (another
- *           page took it)
+ *           page took it), "." (nothing new for 2 s: a board that restarts
+ *           never closes the connection, so the page goes by this)
  * From the page (text):
  *   use                take the Mac
  *   m X Y              pointer to (X, Y)
@@ -41,9 +42,14 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "miniz.h"
+
+#if !CONFIG_HTTPD_WS_SUPPORT || !CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT
+#error "sdkconfig is older than sdkconfig.defaults: delete sdkconfig and build again"
+#endif
 
 static const char *TAG = "web-screen";
 
@@ -55,14 +61,23 @@ extern void mac_key(int code, bool down);
 #define MAX_PAGES 4
 #define USING_US 66000		/* 15 frames a second to the page using the Mac */
 #define WATCHING_US 250000	/* 4 to pages only watching */
-#define MIN_CLICK_US 80000	/* the Mac checks the button 60 times a second */
+/* The Finder (at about 3 MIPS) looks at the button a little after it changed.
+ * Measured on the Mini: a 100 ms press opens no menu, 150 ms does; a double
+ * click with a 60 ms gap is one long click, with 150 ms it opens the disk.
+ * So each press lasts at least PRESS_US and each gap GAP_US. */
+#define PRESS_US 180000
+#define GAP_US 150000
+/* The Mac moves its pointer at its next tick: a press in the same instant as a
+ * move lands where the pointer was. Let a move settle before the button changes. */
+#define SETTLE_US 40000
+#define QUIET_US 2000000	/* send "." after this long with nothing else */
 #define MAX_W 640
 #define MAX_H 480
 #define RAW_MAX (10 + 768 + 4 * MAX_H + MAX_W * MAX_H * 2)
 #define OUT_MAX (1 + RAW_MAX + RAW_MAX / 1024 + 1024)
 
-enum { SAY_NOTHING, SAY_USING, SAY_WATCHING, SAY_TAKEN };
-static const char *const say_text[] = {"", "using", "watching", "taken"};
+enum { SAY_NOTHING, SAY_USING, SAY_WATCHING, SAY_TAKEN, SAY_STILL_HERE };
+static const char *const say_text[] = {"", "using", "watching", "taken", "."};
 
 typedef struct {
 	int fd;				/* -1: free */
@@ -71,7 +86,7 @@ typedef struct {
 	uint32_t pending[WEB_SCREEN_ROW_WORDS];
 	uint32_t palette_version;
 	int bits, row_bytes;
-	int64_t next_at;
+	int64_t next_at, sent_at;
 } page_t;
 
 static page_t pages[MAX_PAGES];
@@ -86,9 +101,48 @@ static uint8_t *raw, *out;
 /* ---------------------------------------------------------------- input */
 
 static uint8_t held[16];		/* Mac key codes the page has down, one bit each */
+
+/* The button as the Mac sees it, and the presses and releases still to give it */
 static bool button_down;
-static int64_t pressed_at;
-static esp_timer_handle_t release_timer;
+static int64_t changed_at, moved_at;
+static bool queued[8];
+static int queue_len;
+static esp_timer_handle_t button_timer;
+
+/* With the lock held: give the Mac what it can have now, and come back for the rest */
+static void pump(void)
+{
+	while (queue_len) {
+		int64_t now = esp_timer_get_time();
+		int64_t wait = changed_at + (button_down ? PRESS_US : GAP_US) - now;
+		if (moved_at + SETTLE_US - now > wait) wait = moved_at + SETTLE_US - now;
+		if (wait > 0) {
+			esp_timer_stop(button_timer);
+			esp_timer_start_once(button_timer, wait);
+			return;
+		}
+		button_down = queued[0];
+		mac_mouse_button(button_down);
+		changed_at = esp_timer_get_time();
+		memmove(queued, queued + 1, --queue_len * sizeof(queued[0]));
+	}
+}
+
+static void pump_later(void *arg)
+{
+	xSemaphoreTake(lock, portMAX_DELAY);
+	pump();
+	xSemaphoreGive(lock);
+}
+
+/* With the lock held */
+static void button(bool down)
+{
+	bool last = queue_len ? queued[queue_len - 1] : button_down;
+	if (down == last || queue_len == (int)(sizeof(queued) / sizeof(queued[0]))) return;
+	queued[queue_len++] = down;
+	pump();
+}
 
 /* With the lock held */
 static void let_go(void)
@@ -97,36 +151,12 @@ static void let_go(void)
 		if (held[code >> 3] & (1 << (code & 7))) mac_key(code, false);
 	}
 	memset(held, 0, sizeof(held));
-	esp_timer_stop(release_timer);
-	if (button_down) mac_mouse_button(false);
-	button_down = false;
-}
-
-static void release_late(void *arg)
-{
-	xSemaphoreTake(lock, portMAX_DELAY);
-	if (button_down) mac_mouse_button(false);
-	button_down = false;
-	xSemaphoreGive(lock);
-}
-
-/* With the lock held. A click that's over between two of the Mac's checks
- * would be lost: hold every press for at least MIN_CLICK_US. */
-static void button(bool down)
-{
-	if (down) {
-		esp_timer_stop(release_timer);
-		if (!button_down) mac_mouse_button(true);
-		button_down = true;
-		pressed_at = esp_timer_get_time();
-	} else if (button_down) {
-		int64_t held_us = esp_timer_get_time() - pressed_at;
-		if (held_us >= MIN_CLICK_US) {
-			mac_mouse_button(false);
-			button_down = false;
-		} else {
-			esp_timer_start_once(release_timer, MIN_CLICK_US - held_us);
-		}
+	esp_timer_stop(button_timer);
+	queue_len = 0;
+	if (button_down) {
+		mac_mouse_button(false);
+		button_down = false;
+		changed_at = esp_timer_get_time();
 	}
 }
 
@@ -218,6 +248,7 @@ static void command(int fd, const char *s)
 	}
 	if (sscanf(s, "m %d %d", &a, &b) == 2) {
 		mac_mouse_moved(a < 0 ? 0 : a >= MAX_W ? MAX_W - 1 : a, b < 0 ? 0 : b >= MAX_H ? MAX_H - 1 : b);
+		moved_at = esp_timer_get_time();
 	} else if (sscanf(s, "b %d", &a) == 1) {
 		button(a != 0);
 	} else if (sscanf(s, "k %d %d", &a, &b) == 2) {
@@ -235,12 +266,17 @@ static void command(int fd, const char *s)
 	xSemaphoreGive(lock);
 }
 
+/* A new page: the server calls this once the connection is a WebSocket
+ * (it doesn't call the handler below for the handshake) */
+static esp_err_t on_open(httpd_req_t *req)
+{
+	return add_page(httpd_req_to_sockfd(req)) ? ESP_OK : ESP_FAIL;
+}
+
 static esp_err_t on_ws(httpd_req_t *req)
 {
 	int fd = httpd_req_to_sockfd(req);
-	if (req->method == HTTP_GET) {	/* the handshake: a new page */
-		return add_page(fd) ? ESP_OK : ESP_FAIL;
-	}
+	if (req->method == HTTP_GET) return ESP_OK;
 	httpd_ws_frame_t f = {0};
 	esp_err_t err = httpd_ws_recv_frame(req, &f, 0);	/* just the length */
 	if (err != ESP_OK) return err;
@@ -331,6 +367,7 @@ static bool send_screen(page_t *p, const web_screen_frame_t *fr)
 
 	httpd_ws_frame_t f = {.final = true, .type = HTTPD_WS_TYPE_BINARY, .payload = out, .len = out_len + 1};
 	if (httpd_ws_send_data(server, p->fd, &f) != ESP_OK) return false;
+	p->sent_at = esp_timer_get_time();
 	sent_frames++;
 	sent_bytes += out_len + 1;
 	return true;
@@ -364,11 +401,13 @@ static void screen_task(void *arg)
 			if (fd < 0) continue;
 			any = true;
 			for (int w = 0; w < WEB_SCREEN_ROW_WORDS; w++) p->pending[w] |= rows[w];
+			if (!say && now - p->sent_at > QUIET_US) say = SAY_STILL_HERE;
 			if (httpd_ws_get_fd_info(server, fd) != HTTPD_WS_CLIENT_WEBSOCKET ||
 			    (say && !send_text(fd, say_text[say]))) {
 				drop_page(fd);
 				continue;
 			}
+			if (say) p->sent_at = now;
 			if (!have || now < p->next_at) continue;
 			p->next_at = now + (using ? USING_US : WATCHING_US);
 			if (!send_screen(p, &fr)) drop_page(fd);
@@ -401,9 +440,16 @@ void web_screen_register(httpd_handle_t hd)
 		ESP_LOGE(TAG, "no memory for the screen on the web page");
 		return;
 	}
-	const esp_timer_create_args_t t = {.callback = release_late, .name = "web click"};
-	esp_timer_create(&t, &release_timer);
-	xTaskCreatePinnedToCore(screen_task, "web screen", 4096, NULL, 3, &task, 0);
-	const httpd_uri_t uri = {.uri = "/screen", .method = HTTP_GET, .handler = on_ws, .is_websocket = true};
+	const esp_timer_create_args_t t = {.callback = pump_later, .name = "web click"};
+	esp_timer_create(&t, &button_timer);
+	/* The ROM's compressor wants several KB of stack: keep it in PSRAM, where
+	 * there's room, rather than the on-chip RAM the 68k's memory map needs */
+	if (xTaskCreatePinnedToCoreWithCaps(screen_task, "web screen", 16384, NULL, 3, &task, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
+		ESP_LOGE(TAG, "no memory for the screen task");
+		task = NULL;
+		return;
+	}
+	const httpd_uri_t uri = {.uri = "/screen", .method = HTTP_GET, .handler = on_ws, .is_websocket = true,
+	                         .ws_post_handshake_cb = on_open};
 	httpd_register_uri_handler(server, &uri);
 }

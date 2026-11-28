@@ -63,6 +63,7 @@ CONFIG_HTTPD_MAX_URI_LEN=1024
 # The Mac's screen on the settings page: a WebSocket carries the screen and the
 # mouse and keys (web_screen.c)
 CONFIG_HTTPD_WS_SUPPORT=y
+CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y
 
