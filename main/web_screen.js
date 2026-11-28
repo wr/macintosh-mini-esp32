@@ -6,7 +6,7 @@
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
   var desk = $("desk"), mac = $("mac"), shot = $("shot"), cv = $("scr"), pill = $("pill");
-  var cmd = $("cmd"), fsb = $("fs"), kb = $("kb"), kbin = $("kbin"), ask = $("ask");
+  var cmd = $("cmd"), fsb = $("fs"), kb = $("kb"), kbin = $("kbin"), clipin = $("clipin"), ask = $("ask");
   var cx = cv.getContext("2d");
   var W = 640, H = 480, img = cx.createImageData(W, H), pal = new Uint8Array(768);
   var ws = null, using = false, cmdOn = false, ctl = false, leaving = false, queue = Promise.resolve();
@@ -187,7 +187,8 @@
   for (var k in more) K[k] = more[k];
 
   function ours() {
-    return using && (document.activeElement === cv || (document.fullscreenElement || document.webkitFullscreenElement) === shot);
+    var a = document.activeElement;
+    return using && (a === cv || a === clipin || (document.fullscreenElement || document.webkitFullscreenElement) === shot);
   }
   function tap(u) { send("k " + u + " 1"); setTimeout(function () { send("k " + u + " 0"); }, 50); }
 
@@ -209,10 +210,41 @@
   // send it that way; elsewhere it's down and up per press, so ask its state
   function caps(e) { send("k 57 " + (e.getModifierState && e.getModifierState("CapsLock") ? 1 : 0)); }
 
+  // Paste: the browser's own paste keys (Command-V on a Mac, Control-V
+  // elsewhere) land in a hidden text box, so the page gets the clipboard; the
+  // text goes to the Mini, then the Mac gets Command-V (clip_esp32.cpp)
+  var macHost = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
+  var pasting = 0;
+  function isPaste(e) {
+    return e.code === "KeyV" && !e.altKey && (macHost ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
+  }
+  function macPaste(text) {
+    if (text) send("p " + text.slice(0, 32000));
+    if (macHost) tap(25);	// Command is already down on the Mac
+    else { send("k 224 0"); mods[224] = false; send("k 227 1"); tap(25); setTimeout(function () { send("k 227 0"); }, 100); }
+  }
+  document.addEventListener("paste", function (e) {
+    if (!using || !pasting) return;
+    e.preventDefault();
+    clearTimeout(pasting);
+    pasting = 0;
+    macPaste(e.clipboardData && e.clipboardData.getData("text/plain"));
+    clipin.value = "";
+    cv.focus();
+  });
+
   document.addEventListener("keydown", function (e) {
     if (!ours()) return;
     var u = K[e.code];
     if (u === undefined) return;
+    if (isPaste(e)) {
+      if (e.repeat || pasting) return;
+      // Not preventDefault: the browser pastes, into the box. Set before the
+      // focus moves, so the canvas losing it doesn't let go of Command
+      pasting = setTimeout(function () { pasting = 0; cv.focus(); }, 1000);
+      clipin.focus();
+      return;
+    }
     e.preventDefault();
     if (e.repeat) return;	// the Mac repeats keys itself
     if (u === 57) { caps(e); return; }
@@ -236,7 +268,7 @@
   });
   // Anything held when the page loses the keyboard is let go
   function letGo() { send("r"); mods = { 225: false, 226: false, 224: false }; downKeys = {}; }
-  cv.addEventListener("blur", function () { if (using && !cmdOn) letGo(); });
+  cv.addEventListener("blur", function () { if (using && !cmdOn && !pasting) letGo(); });
   addEventListener("blur", function () { if (using) { letGo(); cmdUp(); } });
 
   // The on-screen Command key: down until the next key or click
@@ -272,9 +304,12 @@
   // A phone's keyboard, through a hidden text field that always holds one space
   kbin.value = " ";
   kb.addEventListener("click", function () { if (!using) take(); kbin.focus(); });
-  kbin.addEventListener("input", function () {
+  kbin.addEventListener("input", function (e) {
     var t = kbin.value;
     if (t.length < 1) tap(42);	// the space went: delete
+    else if (e.inputType === "insertFromPaste" || t.length > 3) {	// pasted: a real paste
+      send("k 227 1"); macPaste(t.slice(1)); setTimeout(function () { send("k 227 0"); }, 100);
+    }
     else for (var j = 1; j < t.length; j++) { var c = t.charCodeAt(j); if (c < 128) send("c " + c); }
     kbin.value = " ";
     if (cmdOn) setTimeout(cmdUp, 60);

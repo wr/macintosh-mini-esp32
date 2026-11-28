@@ -46,6 +46,7 @@ set(OURS
     serial_esp32.cpp
     mac_link.c
     web_screen.c
+    clip_esp32.cpp
     slirp_port/stubs.c)
 
 set(CORE
@@ -54,7 +55,6 @@ set(CORE
     ${B2}/xpram.cpp ${B2}/timer.cpp ${B2}/adb.cpp ${B2}/serial.cpp ${B2}/ether.cpp
     ${B2}/sony.cpp ${B2}/disk.cpp ${B2}/cdrom.cpp ${B2}/scsi.cpp ${B2}/video.cpp
     ${B2}/audio.cpp ${B2}/user_strings.cpp
-    ${B2}/dummy/clip_dummy.cpp
     ${B2}/dummy/scsi_dummy.cpp
     ${B2}/uae_cpu/basilisk_glue.cpp ${B2}/uae_cpu/memory.cpp ${B2}/uae_cpu/newcpu.cpp
     ${B2}/uae_cpu/readcpu.cpp ${B2}/uae_cpu/fpu/fpu_ieee.cpp

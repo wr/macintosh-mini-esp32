@@ -379,6 +379,7 @@ static esp_err_t mac_page(httpd_req_t *req, const char *note)
 	put_settings(&b, false, note);
 	put(&b, "</div></div></div>"
 	        "<input id=\"kbin\" autocapitalize=\"off\" autocorrect=\"off\" autocomplete=\"off\" spellcheck=\"false\" aria-hidden=\"true\">"
+	        "<textarea id=\"clipin\" aria-hidden=\"true\" tabindex=\"-1\"></textarea>"
 	        "<dialog id=\"ask\"><p>Restart your Mac? Anything not saved will be lost.</p>"
 	        "<div class=\"acts\"><button id=\"no\" type=\"button\">Cancel</button><button id=\"yes\" type=\"button\">Restart</button></div></dialog>"
 	        "<script>%s</script></body></html>",

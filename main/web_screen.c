@@ -25,6 +25,8 @@
  *   b 1 | b 0          button down, up
  *   k USAGE 1 | 0      key down, up: USB key code, modifiers 0xe0-0xe7
  *   c N                type the character with ASCII code N (phones)
+ *   p TEXT             UTF-8 text for the Mac's clipboard (clip_esp32.cpp); the
+ *                      page presses Command-V next
  *   r                  let go of every key and the button
  *   restart            restart, as the Mini's left button does
  *
@@ -32,6 +34,7 @@
  */
 #include "web_screen.h"
 #include "board_controls.h"
+#include "clip_esp32.h"
 #include "control.h"
 #include "usb_input.h"
 
@@ -301,12 +304,34 @@ static esp_err_t on_ws(httpd_req_t *req)
 	esp_err_t err = httpd_ws_recv_frame(req, &f, 0);	/* just the length */
 	if (err != ESP_OK) return err;
 	char text[64];
-	if (f.len >= sizeof(text)) return ESP_FAIL;	/* pages only send short commands */
+	if (f.len >= sizeof(text)) {
+		/* Only pasted text is long: up to 32 KB for the Mac, in UTF-8 */
+		if (f.type != HTTPD_WS_TYPE_TEXT || f.len > 96 * 1024) return ESP_FAIL;
+		char *big = heap_caps_malloc(f.len + 1, MALLOC_CAP_SPIRAM);
+		if (!big) return ESP_ERR_NO_MEM;
+		f.payload = (uint8_t *)big;
+		err = httpd_ws_recv_frame(req, &f, f.len);
+		if (err == ESP_OK && f.len > 2 && big[0] == 'p' && big[1] == ' ') {
+			xSemaphoreTake(lock, portMAX_DELAY);
+			bool user = req->sess_ctx && req->sess_ctx == user_token;
+			xSemaphoreGive(lock);
+			if (user) clip_from_web(big + 2, f.len - 2);
+		}
+		free(big);
+		return err;
+	}
 	f.payload = (uint8_t *)text;
 	err = f.len ? httpd_ws_recv_frame(req, &f, f.len) : ESP_OK;
 	if (err == ESP_OK && f.type == HTTPD_WS_TYPE_TEXT) {
 		text[f.len] = 0;
-		command(req->sess_ctx, text);
+		if (text[0] == 'p' && text[1] == ' ') {
+			xSemaphoreTake(lock, portMAX_DELAY);
+			bool user = req->sess_ctx && req->sess_ctx == user_token;
+			xSemaphoreGive(lock);
+			if (user) clip_from_web(text + 2, f.len - 2);
+		} else {
+			command(req->sess_ctx, text);
+		}
 	}
 	return err;
 }
