@@ -101,6 +101,7 @@
     else {
       if (s === "taken") want(false);
       cmdUp();
+      mods = { 225: false, 226: false, 224: false };
       show(s === "taken" ? TAKEN : WATCH);
     }
   }
@@ -175,12 +176,22 @@
   }
   function tap(u) { send("k " + u + " 1"); setTimeout(function () { send("k " + u + " 0"); }, 50); }
 
+  // Shift, Option and Control as the browser says they are with each key, in
+  // case their own presses were missed (held before the page had the keys)
+  var mods = { 225: false, 226: false, 224: false };
+  function syncMods(e) {
+    var now = { 225: e.shiftKey, 226: e.altKey, 224: e.ctrlKey };
+    for (var m in now) if (now[m] !== mods[m]) { send("k " + m + (now[m] ? " 1" : " 0")); mods[m] = now[m]; }
+  }
+
   document.addEventListener("keydown", function (e) {
     if (!ours()) return;
     var u = K[e.code];
     if (u === undefined) return;
     e.preventDefault();
     if (e.repeat) return;	// the Mac repeats keys itself
+    if (u >= 224) { if (mods[u & ~4] !== undefined) mods[u & ~4] = true; }
+    else syncMods(e);
     // While Command is down, a Mac's browser never says the other key went up
     if ((e.metaKey || cmdOn) && u < 224) { tap(u); setTimeout(cmdUp, 60); return; }
     send("k " + u + " 1");
@@ -190,11 +201,13 @@
     var u = K[e.code];
     if (u === undefined) return;
     e.preventDefault();
+    if (u >= 224 && mods[u & ~4] !== undefined) mods[u & ~4] = false;
     send("k " + u + " 0");	// the Mini ignores keys that aren't down
   });
   // Anything held when the page loses the keyboard is let go
-  cv.addEventListener("blur", function () { if (using && !cmdOn) send("r"); });
-  addEventListener("blur", function () { if (using) { send("r"); cmdUp(); } });
+  function letGo() { send("r"); mods = { 225: false, 226: false, 224: false }; }
+  cv.addEventListener("blur", function () { if (using && !cmdOn) letGo(); });
+  addEventListener("blur", function () { if (using) { letGo(); cmdUp(); } });
 
   // The on-screen Command key: down until the next key or click
   function cmdUp() {
