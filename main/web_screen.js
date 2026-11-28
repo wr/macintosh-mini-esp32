@@ -27,10 +27,12 @@
   // Whole-number scales keep the Mac's pixels sharp; smaller screens fit.
   function fit() {
     var full = (document.fullscreenElement || document.webkitFullscreenElement) === shot;
-    var aw, ah, side = innerWidth - 376 >= 640;
+    // Room left for the screen: the page's margins, the bezel, the buttons
+    // below it and, side by side, the Settings window
+    var aw, ah, side = innerWidth - 430 >= 640;
     if (full) { aw = innerWidth; ah = innerHeight; }
-    else if (side) { aw = innerWidth - 376; ah = innerHeight - 118; }
-    else { aw = Math.min(innerWidth, document.documentElement.clientWidth) - 36; ah = Infinity; }
+    else if (side) { aw = innerWidth - 430; ah = innerHeight - 160; }
+    else { aw = Math.min(innerWidth, document.documentElement.clientWidth) - (innerWidth > 700 ? 88 : 68); ah = Infinity; }
     desk.className = side || full ? "side" : "stack";
     var s = Math.min(aw / W, ah / H);
     if (s >= 1) s = Math.floor(s);
@@ -116,6 +118,7 @@
     ws.onopen = function () { heard = performance.now(); if (wanted) send("use"); };
     ws.onmessage = function (m) {
       heard = performance.now();
+      shot.classList.remove("lost");
       if (m.data === ".") return;
       if (typeof m.data === "string") state(m.data); else screen(m.data);
     };
@@ -124,6 +127,7 @@
   function lost() {
     if (ws) { ws.onclose = ws.onmessage = null; try { ws.close(); } catch (e) {} ws = null; }
     using = false; mac.classList.remove("using"); cmdUp();
+    shot.classList.add("lost");
     show(LOST);
     setTimeout(connect, 2000);
   }

@@ -1,22 +1,30 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* The settings page once the Mac runs: the Mac's window beside Settings
-   (stacked on a phone), on top of setup_web.c's look */
+/* The settings page once the Mac runs: the Mac's screen in a monitor's bezel
+   beside the Settings window (stacked on a phone), on top of setup_web.c's look */
 #desk{display:flex;gap:16px;align-items:flex-start;justify-content:center}
 #desk.stack{flex-direction:column;align-items:center}
 #desk .win{margin:0;max-width:none}
 #mac{flex:none}
 #set{flex:none;width:320px}
 #desk.stack #set{width:100%;max-width:460px}
-#shot{position:relative;line-height:0;background:#000}
+.bezel{background:linear-gradient(#e9e7e2,#d9d6cf);border-radius:18px;padding:22px 22px 12px;
+  box-shadow:inset 0 1px 0 #fff,0 0 0 1px #8c8a85,3px 4px 0 rgba(0,0,0,.35)}
+.chin{display:flex;align-items:center;justify-content:space-between;padding-top:10px;font-size:13px;line-height:1;color:#4a4945}
+.chin i{width:28px;height:4px;border-radius:2px;background:#b9b6af;box-shadow:0 1px 0 #fff}
+#shot{position:relative;line-height:0;background:#000;border-radius:6px;overflow:hidden;box-shadow:0 0 0 3px #4a4945,0 0 0 4px #b9b6af}
+@media (max-width:700px){.bezel{padding:12px 12px 8px;border-radius:14px}.chin{padding-top:8px}}
+/* Lost the Mini: the screen dims, the message stays bright above it */
+#shot.lost::after{content:"";position:absolute;inset:0;background:rgba(0,0,0,.55);z-index:1}
+#shot.lost #pill{top:50%;bottom:auto;transform:translate(-50%,-50%)}
 #scr{display:block;outline:none;touch-action:auto}
 #mac.using #scr{cursor:none;touch-action:pinch-zoom}
 #pill{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);max-width:calc(100% - 24px);
   font-size:15px;line-height:1.3;font-weight:600;text-align:center;padding:5px 12px;background:#fff;
-  border:2px solid #000;border-radius:8px;box-shadow:2px 2px 0 #000;pointer-events:none}
+  border:2px solid #000;border-radius:8px;box-shadow:2px 2px 0 #000;pointer-events:none;z-index:2}
 #pill[hidden]{display:none}
-#shot:fullscreen{display:flex;align-items:center;justify-content:center}
-#shot:-webkit-full-screen{display:flex;align-items:center;justify-content:center;width:100%;height:100%}
-.tools{display:flex;flex-wrap:wrap;gap:8px;padding:8px;border-top:2px solid #000}
+#shot:fullscreen{display:flex;align-items:center;justify-content:center;border-radius:0;box-shadow:none}
+#shot:-webkit-full-screen{display:flex;align-items:center;justify-content:center;width:100%;height:100%;border-radius:0;box-shadow:none}
+.tools{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;padding:14px 0 0}
 .tools button{display:inline-block;width:auto;margin:0;min-height:34px;padding:0 14px;border-radius:8px;
   box-shadow:none;font-size:15px}
 .tools button.on{background:#000;color:#fff}
