@@ -81,6 +81,9 @@ docs/wiring.md           screen wiring
 - Core 1 runs only the 68k. Core 0 runs the tick, video, sound and control tasks.
 - Screen: the panel's DMA reads the PSRAM frame buffer directly. Bounce buffers drifted for good
   when a refill was missed during a flash write, and cost CPU.
+- Screen: when PSRAM can't keep up, the panel runs dry (an underrun) and the picture rolls for good.
+  ESP-IDF only restarts the scan for this on the S3, so `board_lcd.c` checks for an underrun at
+  each frame end and restarts the panel in that vertical blank.
 - Screen: 10-bit colour (RGB565 frame buffer, low bits left unwired) so GPIO 6, 20, 21, 36 are free
   for the buttons and dial and GPIO 2, 26 carry VSYNC, HSYNC. The panel needs both syncs: without
   them it keeps its backlight off.
