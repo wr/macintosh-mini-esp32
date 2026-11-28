@@ -61,7 +61,10 @@ def main():
     items = [macbinary(p) for p in bins]
     items.append((b"Read Me", b"TEXT", b"ttxt", 0, stamp, stamp, text, b""))
     body = b"".join(entry(*i) for i in items)
-    head = b"SIT!" + struct.pack(">HI", len(items), 22 + len(body)) + b"rLau" + bytes([2]) + bytes(7)
+    # Signature, number of items, length, signature, then version 1 and zeros. With
+    # version 2, as later StuffIts wrote, Expander 5.5 called the archive damaged or
+    # kept reading the first item over again.
+    head = b"SIT!" + struct.pack(">HI", len(items), 22 + len(body)) + b"rLau" + struct.pack(">BBIH", 1, 0, 0, 0)
     with open(out, "wb") as f:
         f.write(head + body)
 
