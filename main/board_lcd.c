@@ -13,10 +13,14 @@
 
 #include "driver/gpio.h"
 #include "driver/ledc.h"
+#include "esp_attr.h"
 #include "esp_cache.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_rgb.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "soc/lcd_cam_struct.h"
 
 static const char *TAG = "lcd";
 
@@ -77,6 +81,58 @@ static void backlight_init(void)
 	backlight_ready = ledc_timer_config(&timer) == ESP_OK && ledc_channel_config(&channel) == ESP_OK;
 }
 
+/* Keeping the picture in place.
+ *
+ * The DMA streams the frame buffer from PSRAM to the panel round and round, and
+ * the panel takes a pixel every clock whether it has arrived or not. When PSRAM
+ * is too busy to keep up, the panel runs dry for a moment (an underrun) and
+ * every pixel after that lands late, for good: the picture rolls, and the Mac's
+ * menu bar can end up at the bottom of the panel. ESP-IDF can restart the DMA in
+ * each vertical blank for this, but only on the ESP32-S3; on the P4,
+ * esp_lcd_rgb_panel_restart() isn't supported.
+ *
+ * So at the end of each frame, if the panel ran dry during it, restart the panel
+ * from the top of the frame buffer the way it starts at power-up, before the next
+ * frame begins. The driver would log each underrun from its interrupt, which
+ * stalls that interrupt on the serial port; we take the underrun interrupt from
+ * it and read the flag at the frame end instead. */
+static TaskHandle_t realign_task;
+static volatile uint32_t underruns;
+
+static void take_underrun_flag(void)
+{
+	LCD_CAM.lc_dma_int_ena.lcd_underrun_int_ena = 0;	/* the driver's init turns it back on */
+}
+
+static IRAM_ATTR bool on_frame_end(esp_lcd_panel_handle_t p, const esp_lcd_rgb_panel_event_data_t *e, void *ctx)
+{
+	if (!LCD_CAM.lc_dma_int_raw.lcd_underrun_int_raw) return false;
+	LCD_CAM.lc_dma_int_clr.val = 1 << 4;	/* lcd_underrun_int_clr */
+	underruns++;
+	BaseType_t woken = pdFALSE;
+	vTaskNotifyGiveFromISR(realign_task, &woken);
+	return woken == pdTRUE;
+}
+
+static void realign(void *arg)
+{
+	TickType_t next_log = 0;
+	for (;;) {
+		ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+		/* Restarts the DMA and the panel's timing from the top of the frame buffer.
+		 * This normally lands in the vertical blank, so the panel loses nothing it
+		 * would show; if it's held up (a flash write), one frame tears. */
+		esp_lcd_panel_init(panel);
+		take_underrun_flag();
+		TickType_t now = xTaskGetTickCount();
+		if ((int32_t)(now - next_log) >= 0) {	/* at most once a second */
+			ESP_LOGW(TAG, "screen ran short of data; picture put back in place (%lu times since start)",
+			         (unsigned long)underruns);
+			next_log = now + pdMS_TO_TICKS(1000);
+		}
+	}
+}
+
 bool board_lcd_init(void)
 {
 	backlight_init();
@@ -133,6 +189,15 @@ bool board_lcd_init(void)
 	gpio_set_drive_capability(PIN_VSYNC, GPIO_DRIVE_CAP_3);
 	memset(fb, 0, BOARD_PANEL_W * BOARD_PANEL_H * 2);
 	board_lcd_flush(0, BOARD_PANEL_H);
+
+	/* Above everything else on core 0, so the restart lands inside the vertical blank */
+	const esp_lcd_rgb_panel_event_callbacks_t cbs = {.on_vsync = on_frame_end};
+	if (xTaskCreatePinnedToCore(realign, "lcd realign", 3072, NULL, configMAX_PRIORITIES - 2, &realign_task, 0) != pdPASS ||
+	    esp_lcd_rgb_panel_register_event_callbacks(panel, &cbs, NULL) != ESP_OK)
+		ESP_LOGE(TAG, "can't watch for a slipped picture");
+	else
+		take_underrun_flag();
+
 	board_backlight(100);
 	ESP_LOGI(TAG, "panel up: %dx%d at %d Hz pixel clock", BOARD_PANEL_W, BOARD_PANEL_H, LCD_PCLK_HZ);
 	return true;
