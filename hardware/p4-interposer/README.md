@@ -8,7 +8,7 @@ It's the ESP32 counterpart of the Pi build's [GPIO interposer](https://github.co
 
 ## How it fits
 
-- **Screen side:** J3, a 2×20 header, plugs into the screen's 40-pin socket, in the same place as on the Pi interposer. J2, a 1×8 socket, plugs straight onto the main board's 8-pin `Link` header, and sits where the Pi interposer's socket does. The 2027.01 header counts its pins the other way round from the 2026.11 one, so J2 is turned round to match: seen from the screen side, pin 1 (`SDA`) is on the right. Every pin is labelled. The pin numbers match the main board's, so a straight 8-way cable, pin 1 to pin 1, also works.
+- **Screen side:** J3, a 2×20 header, plugs into the screen's 40-pin socket, in the same place as on the Pi interposer. J2, a 1×8 socket, plugs straight onto the main board's 8-pin `Link` header, and sits where the Pi interposer's socket does. The 2027.01 header counts its pins the other way round from the 2026.11 one, so J2 is turned round to match: seen from the screen side, pin 1 (`SDA`) is on the right. Every pin is labelled, on both sides. The pin numbers match the main board's, so a straight 8-way cable, pin 1 to pin 1, also works.
 - **P4 side:** J1 and J4, two 2×13 sockets, plug onto the P4 board's pin headers. The P4 board sits a quarter turn round with its parts facing the screen. Seen from inside the clock, its USB-C port and card slot are on the left, and its Ethernet and USB-A jacks are on the right, where the interposer is cut away so the jacks have room and a keyboard or mouse can plug in.
 - The interposer's top edge is 5.7 mm above the top of the screen's board, and the P4 board's top edge is 4.1 mm above it.
 - The spacing between the P4 board's two headers (46.5 mm, slightly off the 2.54 mm grid) comes from Waveshare's own layout drawing in its schematic PDF, and was checked against a real board with a 1:1 print.
@@ -88,7 +88,7 @@ The link's AUDIO pin is left unconnected. P4 builds play sound through the P4 bo
 | J4 | 1 | 2×13 female socket, 2.54 mm, through-hole, 8.5 mm — Hong Cheng `HC-PM254-8.5H-2x13PZ` | [`C22373918`](https://www.lcsc.com/product-detail/C22373918.html) | P4 |
 | R1 | 1 | 10 kΩ 1% 0402 — UNI-ROYAL `0402WGF1002TCE` | [`C25744`](https://www.lcsc.com/product-detail/C25744.html) | P4 |
 
-Both sides carry parts, so order two-sided assembly; J2 and J4 are through-hole. Order red solder mask and white silkscreen, like the other rev 2027.01 boards. The schematic carries the same `MPN` and `LCSC` fields, so a BOM exported from it matches this table.
+Both sides carry parts, so order two-sided assembly; J2 and J4 are through-hole. Order red solder mask and white silkscreen, like the other rev 2027.01 boards. The screen side is inverted, like the Pi interposer's: the silkscreen is the background, and the lettering, the character and the open-hardware logo are bare mask. The branding is on the P4 side. The schematic carries the same `MPN` and `LCSC` fields, so a BOM exported from it matches this table.
 
 ## Fabrication files
 
@@ -104,7 +104,7 @@ $K pcb export pos --format csv --units mm --side both -o production/p4-interpose
 $K sch export bom --fields 'Reference,${QUANTITY},Value,Footprint,MPN,LCSC' --group-by 'Value,Footprint,MPN' -o production/p4-interposer-bom.csv p4-interposer.kicad_sch
 ```
 
-Checks before ordering: `kicad-cli pcb drc --refill-zones --schematic-parity --severity-all p4-interposer.kicad_pcb` reports nothing, and ERC on the schematic is clean.
+Checks before ordering: `kicad-cli pcb drc --refill-zones --schematic-parity --severity-all p4-interposer.kicad_pcb` reports no errors and nothing unconnected, and ERC on the schematic is clean. DRC's only warnings are about the silkscreen art, and are expected: J2's outline runs under the screen side's white band, and the "Macintosh Mini" lettering has thinner strokes than the board's minimum for silkscreen text, as on the Pi interposer.
 
 ## Licence
 
