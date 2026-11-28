@@ -313,10 +313,16 @@ static int clock_time(int t, const char *tz_name)
 	return t;
 }
 
+/* Night starts: down to how dim, if the screen is brighter. Morning: back to
+ * the level from before. In between the dial wins, so the schedule acts only
+ * when the window starts or ends, or when how dim changes at night. Switched
+ * on at night with how dim at off, the screen stays on until the next night,
+ * as if the dial had been turned: dark seconds after start-up looks broken. */
 static void dimmer_task(void *arg)
 {
 	int was = -1;	/* -1 unknown, 0 day, 1 night */
 	int day_level = -1;
+	int applied = -1;	/* the how-dim level the schedule last went to */
 	for (;;) {
 		vTaskDelay(pdMS_TO_TICKS(dim_changed ? 100 : 15000));
 		if (!net_clock_set()) continue;
@@ -333,12 +339,17 @@ static void dimmer_task(void *arg)
 			was = 0;
 		}
 		dim_changed = false;
-		/* Act only when night starts or ends, so the dial wins in between */
+		if (night && was == 1 && s.dim_level != applied) {
+			if (board_controls_level() > s.dim_level) board_controls_set_level(s.dim_level);
+			applied = s.dim_level;
+			ESP_LOGI(TAG, "night: how dim is now %d%%", s.dim_level);
+		}
 		if (night == was) continue;
 		if (night) {
 			day_level = board_controls_level();
-			if (day_level > s.dim_level) board_controls_set_level(s.dim_level);
-			ESP_LOGI(TAG, "night: dimming to %d%%", s.dim_level);
+			if (day_level > s.dim_level && !(was == -1 && s.dim_level == 0)) board_controls_set_level(s.dim_level);
+			applied = s.dim_level;
+			ESP_LOGI(TAG, "night: dimming to %d%%%s", s.dim_level, was == -1 && s.dim_level == 0 ? " (not at start-up)" : "");
 		} else if (was == 1 && day_level >= 0) {
 			board_controls_set_level(day_level);
 			ESP_LOGI(TAG, "morning: back to %d%%", day_level);
@@ -349,5 +360,5 @@ static void dimmer_task(void *arg)
 
 void settings_start_dimmer(void)
 {
-	xTaskCreatePinnedToCore(dimmer_task, "dimmer", 3072, NULL, 3, NULL, 0);
+	xTaskCreatePinnedToCore(dimmer_task, "dimmer", 4096, NULL, 3, NULL, 0);	/* room for the sun's trigonometry */
 }

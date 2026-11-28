@@ -61,6 +61,7 @@ enum {
 	kLeft = 56,	/* controls and text, right of the icons */
 	kGeneva = 3,
 	kPollTicks = 60,
+	kRetryTicks = 600,	/* when the Mini isn't answering: each try waits a second */
 	kZoneBytes = 12000,
 	kMaxZones = 600,
 	kMaxCities = 160,
@@ -95,7 +96,7 @@ static RGBColor kBlack = {0, 0, 0};
 static RGBColor kGrey = {0x7777, 0x7777, 0x7777};
 
 static WindowPtr gWin;
-static Boolean gQuit, gActive = true, gHaveState;
+static Boolean gQuit, gActive = true, gHaveState, gLinkUp;
 static MiniState gState;
 static MiniSettings gSet;
 static unsigned long gLastPoll;
@@ -548,9 +549,6 @@ static void SetValue(ControlHandle c, short v)
 static void SetTimePopup(ControlHandle c, MenuHandle m, short *times, short *count, short value, short start, short sun)
 {
 	short i;
-	/* Sunset and sunrise need the time zone's place */
-	if (gSet.flags & kSunKnown) EnableItem(m, 1);
-	else DisableItem(m, 1);
 	for (i = 0; i < *count && times[i] != value; i++) {}
 	if (i == *count) {
 		FillTimeMenu(m, times, count, value, start, sun);
@@ -558,6 +556,9 @@ static void SetTimePopup(ControlHandle c, MenuHandle m, short *times, short *cou
 		for (i = 0; i < *count && times[i] != value; i++) {}
 		if (i == *count) i = 2;	/* not a time the panel knows: show the first one */
 	}
+	/* Sunset and sunrise need the time zone's place */
+	if (gSet.flags & kSunKnown) EnableItem(m, 1);
+	else DisableItem(m, 1);
 	SetValue(c, i + 1);
 }
 
@@ -621,7 +622,7 @@ static void MakeWindow(void)
 	gZoneMenu = LoadMenu(kZoneMenu);
 	{
 		unsigned char names[512];
-		if (LinkStatus(kChimesCall, names, sizeof(names), NULL) != noErr) names[0] = 0;
+		if (!gLinkUp || LinkStatus(kChimesCall, names, sizeof(names), NULL) != noErr) names[0] = 0;
 		name = names + 1;
 		for (i = 0; i < names[0]; i++) {
 			AddItem(gChimeMenu, name);
@@ -926,16 +927,21 @@ int main(void)
 		return 0;
 	}
 	SetupMenus();
-	OpenLink();
-	LoadZones();
+	/* Each request to a Mac that isn't a Mini waits a second for nothing: ask
+	 * once, and leave out the lists if nothing answers */
+	{
+		MiniState s;
+		gLinkUp = OpenLink() == noErr && LinkStatus(kStatusCall, &s, sizeof(s), NULL) == noErr;
+	}
+	if (gLinkUp) LoadZones();
 	BuildZoneMenus();
 	MakeWindow();
 	Poll();
 
 	while (!gQuit) {
 		if (WaitNextEvent(everyEvent, &e, 20, NULL)) DoEvent(&e);
-		if (TickCount() - gLastPoll >= kPollTicks) Poll();
+		if (TickCount() - gLastPoll >= (gHaveState ? kPollTicks : kRetryTicks)) Poll();
 	}
-	/* The modem port stays open: the Mini Status extension uses it too */
+	/* The modem port stays open: Maclock Status uses it too */
 	return 0;
 }

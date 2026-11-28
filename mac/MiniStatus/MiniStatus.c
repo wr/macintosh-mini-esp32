@@ -561,10 +561,11 @@ static void DoMenu(void)
 	DisposeMenu(c);
 
 	item = LoWord(choice);
-	if (HiWord(choice) == gMenuID) {
-		/* Battery (when there is one), Wi-Fi, -, Startup Chime, Dim, -, Settings */
+	/* Battery (when there is one), Wi-Fi, -, Startup Chime, Dim, -, Maclock Setup */
+	if (HiWord(choice) == gMenuID && item == first + 6) OpenPanel();
+	else if (!gAnswering) return;	/* each request would wait a second for nothing */
+	else if (HiWord(choice) == gMenuID) {
 		if (item == first + 4) LinkControl(kSetDimCall, !(gState.flags & kDimOn));
-		else if (item == first + 6) OpenPanel();
 	} else if (HiWord(choice) == gChimeMenuID) {
 		if (item <= count) LinkControl(kSetChimeCall, item);
 		else if (item == count + 2) LinkControl(kSetChimeCall, 0);

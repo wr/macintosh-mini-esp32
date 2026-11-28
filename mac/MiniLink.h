@@ -176,7 +176,7 @@ static __attribute__((unused)) OSErr LinkAsk(short code, short p0, short p1, sho
 {
 	unsigned char req[10], hdr[6], junk[64];
 	unsigned short have = 0, want;
-	short n = 0;
+	short n;
 	long avail, take, got;
 	unsigned long deadline;
 	OSErr err;
@@ -191,6 +191,8 @@ static __attribute__((unused)) OSErr LinkAsk(short code, short p0, short p1, sho
 	if ((err = LinkWrite(req, sizeof(req))) != noErr) return err;
 
 	deadline = TickCount() + ticks;
+next:
+	n = 0;
 	while (n < 6) {
 		if ((avail = LinkAvail()) < 0) return readErr;
 		if (!avail) {
@@ -205,8 +207,22 @@ static __attribute__((unused)) OSErr LinkAsk(short code, short p0, short p1, sho
 			n--;
 		}
 	}
-	if (((hdr[2] << 8) | hdr[3]) != (unsigned short)code) return ioErr;
 	want = (hdr[4] << 8) | hdr[5];
+	/* A reply to an earlier request that came too late: skip it */
+	if (((hdr[2] << 8) | hdr[3]) != (unsigned short)code) {
+		while (have < want) {
+			if ((avail = LinkAvail()) < 0) return readErr;
+			if (!avail) {
+				if (TickCount() > deadline) return readErr;
+				continue;
+			}
+			take = want - have < avail ? want - have : avail;
+			if ((got = LinkRead(junk, take > (long)sizeof(junk) ? (long)sizeof(junk) : take)) < 0) return readErr;
+			have += got;
+		}
+		have = 0;
+		goto next;
+	}
 	while (have < want) {
 		if ((avail = LinkAvail()) < 0) return readErr;
 		if (!avail) {

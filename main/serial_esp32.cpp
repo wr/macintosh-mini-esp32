@@ -96,7 +96,7 @@ static int put_pstr(uint8 *p, const char *s, int max)
 	return n + 1;
 }
 
-/* The data of a status request, into p (room for kReplyMax); its length, or -1
+/* The data of a status request, into p (room for kReplyMax - 6); its length, or -1
  * for a code that isn't a status request */
 static int status_block(int code, uint8 *p)
 {
@@ -118,7 +118,7 @@ static int status_block(int code, uint8 *p)
 	if (code == kChimes) {
 		int count = mac_link_chime_count(), at = 1;
 		p[0] = 0;
-		for (int i = 1; i <= count && at + 64 <= kReplyMax; i++, p[0]++) {
+		for (int i = 1; i <= count && at + 64 <= kReplyMax - 6; i++, p[0]++) {
 			char name[64];
 			mac_link_chime_name(i, name, sizeof(name));
 			at += put_pstr(p + at, name, 63);
@@ -146,7 +146,7 @@ static int status_block(int code, uint8 *p)
 	}
 	if (code == kZones) {
 		int count = settings_tz_count(), at = 2;
-		for (int i = 0; i < count && at + 256 <= kReplyMax; i++) at += put_pstr(p + at, settings_tz_name(i), 255);
+		for (int i = 0; i < count && at + 256 <= kReplyMax - 6; i++) at += put_pstr(p + at, settings_tz_name(i), 255);
 		put16(p, count);
 		return at;
 	}
@@ -235,10 +235,13 @@ int16 MiniPort::close(void)
 	return noErr;
 }
 
+/* The Mac software writes each request whole, so what's left of an earlier
+ * write (another program's text that happened to hold "Mi") is dropped */
 int16 MiniPort::prime_out(uint32 pb, uint32 dce)
 {
 	uint32 buf = ReadMacInt32(pb + ioBuffer), n = ReadMacInt32(pb + ioReqCount);
 	if (buf < RAMBaseMac || n > RAMSize || buf - RAMBaseMac > RAMSize - n) return paramErr;
+	request_len = 0;
 	for (uint32 i = 0; i < n; i++) take(ReadMacInt8(buf + i));
 	WriteMacInt32(pb + ioActCount, n);
 	return noErr;
