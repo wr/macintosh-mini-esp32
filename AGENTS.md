@@ -61,7 +61,7 @@ web/                     the install page (GitHub Pages, ESP Web Tools)
 tools/gen_cpu.sh         builds upstream's 68k code generators for the build machine
 tools/gen_setup_os8.py   the setup screen's fonts and Trash, from the Mac OS 8.1 disk (build time)
 docs/wiring.md           screen wiring
-hardware/p4-interposer/  plug-in board: screen, P4 board, clock cable, 5 V boost (KiCad 10)
+hardware/p4-interposer/  plug-in board: screen, P4 board, link to the main board rev 2027.01 (KiCad 10)
 ```
 
 ## Releases

@@ -7,7 +7,7 @@ It's an experiment while the Raspberry Pi Zero 2 W is hard to buy. It works on a
 ## What you need
 
 - Waveshare ESP32-P4-NANO (the WIFI6-DB version is what it's tested on)
-- Waveshare 2.8inch DPI LCD, the screen the Pi build uses, and the Maclock's dial and buttons, wired as in [docs/wiring.md](docs/wiring.md). The [P4 interposer](hardware/p4-interposer/) is a plug-in board for the same connections, with a boost converter so the clock's battery can run the P4 board; it's designed but not built yet.
+- Waveshare 2.8inch DPI LCD, the screen the Pi build uses, and the Maclock's dial and buttons, wired as in [docs/wiring.md](docs/wiring.md). The [P4 interposer](hardware/p4-interposer/) is a plug-in board for the same connections. It plugs onto the 8-pin header of the Macintosh Mini's main board, rev 2027.01, which runs the P4 board from the clock's battery and reads the dial, buttons and battery. Both are designed but not built yet.
 - A microSD card of 2 GB or more
 - A 68k Mac ROM (`064DC91D` is a common one), the same file the Pi build uses
 
