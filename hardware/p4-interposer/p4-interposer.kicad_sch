@@ -7858,7 +7858,7 @@
 				)
 			)
 		)
-		(property "Datasheet" ""
+		(property "Datasheet" "https://www.lcsc.com/datasheet/C55595096.pdf"
 			(at 271.78 50.8 0)
 			(hide yes)
 			(show_name no)
@@ -9310,7 +9310,7 @@
 				)
 			)
 		)
-		(property "Datasheet" ""
+		(property "Datasheet" "https://www.lcsc.com/datasheet/C2685180.pdf"
 			(at 76.2 175.26 0)
 			(hide yes)
 			(show_name no)
