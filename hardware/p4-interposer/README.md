@@ -9,6 +9,7 @@ It's the ESP32 counterpart of the Pi build's [GPIO interposer](https://github.co
 ## How it fits
 
 - **Screen side:** J3, a 2×20 header, plugs into the screen's 40-pin socket, in the same place as on the Pi interposer. J2, a 1×8 socket, plugs straight onto the main board's 8-pin `Link` header, and sits where the Pi interposer's socket does. The 2027.01 header counts its pins the other way round from the 2026.11 one, so J2 is turned round to match: seen from the screen side, pin 1 (`SDA`) is on the right. Every pin is labelled, on both sides. The pin numbers match the main board's, so a straight 8-way cable, pin 1 to pin 1, also works.
+- **Heights:** the screen's socket is only 4 mm tall, so J3 has 3 mm pins: they go all the way in and the screen's board sits 6.54 mm in front of the interposer, with the socket resting on J3's plastic. A header with the usual 6 mm pins bottoms out on the screen's board instead, with about 2 mm of bare pin showing. That brings the interposer close to the main board, so J2 is a short socket, 3.55 mm tall: the main board's link header has 4 mm pins, and about 1.7 mm of them shows between the two.
 - **P4 side:** J1 and J4, two 2×13 sockets, plug onto the P4 board's pin headers. The P4 board sits a quarter turn round with its parts facing the screen. Seen from inside the clock, its USB-C port and card slot are on the left, and its Ethernet and USB-A jacks are on the right, where the interposer is cut away so the jacks have room and a keyboard or mouse can plug in.
 - The interposer's top edge is 5.7 mm above the top of the screen's board, and the P4 board's top edge is 4.1 mm above it.
 - The spacing between the P4 board's two headers (46.5 mm, slightly off the 2.54 mm grid) comes from Waveshare's own layout drawing in its schematic PDF, and was checked against a real board with a 1:1 print.
@@ -83,12 +84,12 @@ The link's AUDIO pin is left unconnected. P4 builds play sound through the P4 bo
 | Ref | Qty | Part | LCSC | Side |
 | --- | --- | --- | --- | --- |
 | J1 | 1 | 2×13 female socket, 2.54 mm, SMD, 8.5 mm — Hong Cheng `HC-PM254-8.5H-2x13PS` | [`C22436160`](https://www.lcsc.com/product-detail/C22436160.html) | P4 |
-| J2 | 1 | 1×8 female socket, 2.54 mm, 7.1 mm, through-hole — XFCN `PM254V-11-08-H71-U` | [`C55218707`](https://www.lcsc.com/product-detail/C55218707.html) | Screen |
-| J3 | 1 | 2×20 pin header, 2.54 mm, SMD — Hanbo `HB-PH9-254220PB2GOP` | [`C6332245`](https://www.lcsc.com/product-detail/C6332245.html) | Screen |
+| J2 | 1 | 1×8 female socket, 2.54 mm, 3.55 mm, through-hole — XFCN `PM254V-11-08-H355-U` | [`C55595096`](https://www.lcsc.com/product-detail/C55595096.html) | Screen |
+| J3 | 1 | 2×20 pin header, 2.54 mm, SMD, 3 mm pins, two locating pegs — Liansheng `PH-00695` | [`C2685180`](https://www.lcsc.com/product-detail/C2685180.html) | Screen |
 | J4 | 1 | 2×13 female socket, 2.54 mm, through-hole, 8.5 mm — Hong Cheng `HC-PM254-8.5H-2x13PZ` | [`C22373918`](https://www.lcsc.com/product-detail/C22373918.html) | P4 |
 | R1 | 1 | 10 kΩ 1% 0402 — UNI-ROYAL `0402WGF1002TCE` | [`C25744`](https://www.lcsc.com/product-detail/C25744.html) | P4 |
 
-Both sides carry parts, so order two-sided assembly; J2 and J4 are through-hole. Order red solder mask and white silkscreen, like the other rev 2027.01 boards. The screen side is inverted, like the Pi interposer's: the silkscreen is the background, and the lettering, the character and the open-hardware logo are bare mask. The branding is on the P4 side. The schematic carries the same `MPN` and `LCSC` fields, so a BOM exported from it matches this table.
+Both sides carry parts, so order two-sided assembly; J2 and J4 are through-hole. J3's footprint, in `p4-interposer.pretty`, follows Liansheng's drawing: its pads are a little longer than KiCad's standard ones, and it has two holes for the header's locating pegs. Order red solder mask and white silkscreen, like the other rev 2027.01 boards. The screen side is inverted, like the Pi interposer's: the silkscreen is the background, and the lettering, the character and the open-hardware logo are bare mask. The branding is on the P4 side. The schematic carries the same `MPN` and `LCSC` fields, so a BOM exported from it matches this table.
 
 ## Fabrication files
 

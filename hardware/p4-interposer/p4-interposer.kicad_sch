@@ -7880,7 +7880,7 @@
 				)
 			)
 		)
-		(property "MPN" "XFCN PM254V-11-08-H71-U"
+		(property "MPN" "XFCN PM254V-11-08-H355-U"
 			(at 271.78 50.8 0)
 			(hide yes)
 			(show_name no)
@@ -7891,7 +7891,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C55218707"
+		(property "LCSC" "C55595096"
 			(at 271.78 50.8 0)
 			(hide yes)
 			(show_name no)
@@ -9299,7 +9299,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Connector_PinHeader_2.54mm:PinHeader_2x20_P2.54mm_Vertical_SMD"
+		(property "Footprint" "p4-interposer:PinHeader_2x20_P2.54mm_Vertical_SMD_Liansheng_PH-00695"
 			(at 76.2 175.26 0)
 			(hide yes)
 			(show_name no)
@@ -9332,7 +9332,7 @@
 				)
 			)
 		)
-		(property "MPN" "Hanbo HB-PH9-254220PB2GOP"
+		(property "MPN" "Liansheng PH-00695"
 			(at 76.2 175.26 0)
 			(hide yes)
 			(show_name no)
@@ -9343,7 +9343,7 @@
 				)
 			)
 		)
-		(property "LCSC" "C6332245"
+		(property "LCSC" "C2685180"
 			(at 76.2 175.26 0)
 			(hide yes)
 			(show_name no)
