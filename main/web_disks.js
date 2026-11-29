@@ -5,7 +5,9 @@
 // and the page never holds more than a piece.
 var MiniDisks = (function () {
   "use strict";
-  var PIECE = 1 << 20;
+  var PIECE = 1 << 20;	// sent at a time
+  var SPAN = 64 << 20;	// of the file, at most, in one compressed piece: an empty disk packs very small,
+                        // and the Mini has to write all of it out before it answers
   var FORMATS = "A Mac disk image: .hda, .dsk, .img or .hfv, or a .zip with one inside.";
   var KEEP_OPEN = "Keep this page open until it's done. If your phone locks, the upload stops.";
   var ICON = '<svg class="dico" width="32" height="10" viewBox="0 0 32 10" shape-rendering="crispEdges" aria-hidden="true">' +
@@ -60,13 +62,13 @@ var MiniDisks = (function () {
     }
     var counter = new TransformStream({ transform: function (chunk, c) { read += chunk.byteLength; c.enqueue(chunk); } });
     var reader = file.stream().pipeThrough(counter).pipeThrough(new CompressionStream("deflate-raw")).getReader();
-    var parts = [], have = 0;
+    var parts = [], have = 0, from = 0;
     for (;;) {
       var x = await reader.read();
       if (!x.done) { parts.push(x.value); have += x.value.byteLength; }
-      if (have >= PIECE || x.done) {
+      if (have >= PIECE || (have && read - from >= SPAN) || x.done) {
         result = await piece(new Blob(parts), x.done);
-        parts = []; have = 0;
+        parts = []; have = 0; from = read;
         progress(file.size ? read / file.size : 1);
       }
       if (x.done) return result;
@@ -127,7 +129,9 @@ var MiniDisks = (function () {
 
   // ------------------------------------------------------------ the Disks window
   function window_(body) {
-    var data = null, mode = "list", watching = 0, added = null, error = "", timer = 0;
+    // watching: the job this page started (a link, our disk, a copy), once known; -1 while it's
+    // the next one after watchFrom
+    var data = null, mode = "list", watching = 0, watchFrom = 0, added = null, error = "", timer = 0;
     var restarting = false, wentDown = false, restartAt = 0;
     var ask = document.createElement("dialog");
     ask.className = "ask";
@@ -153,8 +157,7 @@ var MiniDisks = (function () {
         data = j;
         if (restarting) { restarting = false; mode = "list"; }
         var job = j.job;
-        // A link or our disk this page just started is the newest job
-        if (watching === -1 && (job.kind === "l" || job.kind === "o")) watching = job.id;
+        if (watching === -1 && job.id > watchFrom) watching = job.id;
         if (watching > 0 && job.id === watching && job.state !== "running") {
           watching = 0;
           if (job.state === "failed") error = job.why;
@@ -166,6 +169,12 @@ var MiniDisks = (function () {
         if (restarting) wentDown = true;
         poll(true);
       });
+    }
+
+    // Follow the next job the Mini starts: the one this page is asking for
+    function watch() {
+      watching = -1;
+      watchFrom = data ? data.job.id : 0;
     }
 
     function find(file) {
@@ -258,15 +267,15 @@ var MiniDisks = (function () {
           cancel: function () { mode = "list"; draw(); },
           busy: function (on) { mode = on ? "uploading" : "add"; },
           done: function (file) { added = file; mode = "added"; refresh(); },
-          linked: function () { mode = "list"; watching = -1; refresh(); }
+          linked: function () { mode = "list"; watch(); refresh(); }
         });
       };
       var ours = body.querySelector("#dours");
       if (ours) ours.onclick = function (e) {
         e.preventDefault();
+        watch();
         post("/disks/ours").then(function (j) {
-          if (j.error) error = j.error;
-          else watching = -1;
+          if (j.error) { error = j.error; watching = 0; }
           refresh();
         });
       };
@@ -280,6 +289,7 @@ var MiniDisks = (function () {
       else if (what === "copy")
         confirm("Download a copy of " + quoted(d.name) + " (" + size(d.size) + ")? Your Mac pauses while it downloads and " +
           "carries on when it’s done.", "Download", function () {
+            watch();
             var a = document.createElement("a");
             a.href = "/disks/copy?file=" + encodeURIComponent(d.file);
             a.download = d.file;

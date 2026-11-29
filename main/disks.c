@@ -175,12 +175,14 @@ int disks_list(disk_info_t *out, int max)
 		snprintf(path, sizeof(path), "%s/%s", BOARD_CARD_DIR, e->d_name);
 		struct stat st;
 		if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < MIN_DISK) continue;
-		disk_info_t *d = &out[n++];
+		/* Only Mac volumes: a PC's .img on the card isn't the Mac's to offer to initialise */
+		disk_info_t *d = &out[n];
 		memset(d, 0, sizeof(*d));
+		if (!volume_info(path, d->name, sizeof(d->name), &d->boots)) continue;
+		n++;
 		strlcpy(d->file, e->d_name, sizeof(d->file));
 		d->size = (uint64_t)st.st_size;
 		d->ours = strcmp(d->file, DISK_NAME ".hda") == 0;
-		if (!volume_info(path, d->name, sizeof(d->name), &d->boots)) d->boots = false;
 		if (!d->name[0]) {
 			strlcpy(d->name, d->file, sizeof(d->name));
 			char *dot = strrchr(d->name, '.');
@@ -436,6 +438,17 @@ typedef struct {
 } in_t;
 
 static in_t *in;
+/* The intake is used from the task bringing a disk in, and given up on from
+ * others (an upload whose page went away): one at a time */
+static SemaphoreHandle_t in_lock;
+
+static void lock_in(void)
+{
+	if (!in_lock) in_lock = xSemaphoreCreateMutex();
+	xSemaphoreTake(in_lock, portMAX_DELAY);
+}
+
+static void unlock_in(void) { xSemaphoreGive(in_lock); }
 
 static void in_free(void)
 {
@@ -451,7 +464,7 @@ static void in_free(void)
 	in = NULL;
 }
 
-void disks_in_abort(void)
+static void abort_in(void)
 {
 	if (in && in->f) {
 		fclose(in->f);
@@ -462,9 +475,16 @@ void disks_in_abort(void)
 	in_free();
 }
 
-bool disks_in_begin(const char *name, uint64_t size, bool deflated, char *why, size_t why_size)
+void disks_in_abort(void)
 {
-	disks_in_abort();
+	lock_in();
+	abort_in();
+	unlock_in();
+}
+
+static bool begin_in(const char *name, uint64_t size, bool deflated, char *why, size_t why_size)
+{
+	abort_in();
 	if (size >= 4ULL * 1024 * 1024 * 1024) {
 		SAY("That disk is bigger than 4 GB, more than the SD card can keep in one file.");
 		return false;
@@ -498,6 +518,14 @@ bool disks_in_begin(const char *name, uint64_t size, bool deflated, char *why, s
 		return false;
 	}
 	return true;
+}
+
+bool disks_in_begin(const char *name, uint64_t size, bool deflated, char *why, size_t why_size)
+{
+	lock_in();
+	bool ok = begin_in(name, size, deflated, why, why_size);
+	unlock_in();
+	return ok;
 }
 
 static bool w_write(const uint8_t *d, size_t n, char *why, size_t why_size)
@@ -779,7 +807,7 @@ static bool content_put(const uint8_t *d, size_t n, char *why, size_t why_size)
 	return in->content == C_ZIP ? zip_put(d, n, why, why_size) : w_put(d, n, why, why_size);
 }
 
-bool disks_in_feed(const uint8_t *d, size_t n, char *why, size_t why_size)
+static bool feed_in(const uint8_t *d, size_t n, char *why, size_t why_size)
 {
 	if (!in) {
 		SAY("The disk stopped coming in. Try again.");
@@ -804,7 +832,15 @@ bool disks_in_feed(const uint8_t *d, size_t n, char *why, size_t why_size)
 			} else if (!in_bytes && !out_bytes) break;
 		}
 	}
-	if (!ok) disks_in_abort();
+	if (!ok) abort_in();
+	return ok;
+}
+
+bool disks_in_feed(const uint8_t *d, size_t n, char *why, size_t why_size)
+{
+	lock_in();
+	bool ok = feed_in(d, n, why, why_size);
+	unlock_in();
 	return ok;
 }
 
@@ -813,7 +849,7 @@ static const char *stopped(void)
 	return disk_job.kind == JOB_UPLOAD ? "The upload stopped part way. Try again." : "The download stopped part way. Try again.";
 }
 
-bool disks_in_end(char *why, size_t why_size)
+static bool end_in(char *why, size_t why_size)
 {
 	if (!in) {
 		SAY("The disk stopped coming in. Try again.");
@@ -850,7 +886,15 @@ bool disks_in_end(char *why, size_t why_size)
 		}
 	}
 	if (ok) in_free();
-	else disks_in_abort();
+	else abort_in();
+	return ok;
+}
+
+bool disks_in_end(char *why, size_t why_size)
+{
+	lock_in();
+	bool ok = end_in(why, why_size);
+	unlock_in();
 	return ok;
 }
 
@@ -884,7 +928,8 @@ static void url_task(void *arg)
 		disk_job.done += (uint64_t)n;
 		ok = disks_in_feed(buf, (size_t)n, why, sizeof(why));
 	}
-	if (ok && length > 0 && disk_job.done != (uint64_t)length) {
+	/* Without a length, only the transfer's own end says it all came */
+	if (ok && ((length > 0 && disk_job.done != (uint64_t)length) || !esp_http_client_is_complete_data_received(c))) {
 		snprintf(why, sizeof(why), "The download stopped part way. Try again.");
 		ok = false;
 		disks_in_abort();

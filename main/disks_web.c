@@ -48,7 +48,7 @@
 static const char *TAG = "disks-web";
 
 #define PIECE_MAX (4 * 1024 * 1024)
-#define STALE_US (60 * 1000000LL)	/* an upload with no piece for this long has been left */
+#define STALE_US (30 * 1000000LL)	/* an upload with nothing for this long has been left */
 
 /* ---------------------------------------------------------------- replies */
 
@@ -147,15 +147,30 @@ static bool header_on(httpd_req_t *req, const char *name)
 
 /* ---------------------------------------------------------------- the list */
 
-static int64_t last_piece_at;
+static volatile int64_t upload_seen_at;	/* the last time anything of an upload came in */
+static volatile bool piece_busy;	/* the upload task is taking in a piece */
 
 /* An upload whose page went away (closed, phone locked) never sends its
- * last piece: after a minute, let the next one start */
+ * last piece: after a while, let something else start */
 static void forget_stale_upload(void)
 {
-	if (disk_job.state == JOB_RUNNING && disk_job.kind == JOB_UPLOAD && esp_timer_get_time() - last_piece_at > STALE_US) {
+	if (disk_job.state == JOB_RUNNING && disk_job.kind == JOB_UPLOAD && !piece_busy &&
+	    esp_timer_get_time() - upload_seen_at > STALE_US) {
 		disks_in_abort();
 		disks_job_finish(false, "The upload stopped. Try again, and keep the page open until it's done.");
+	}
+}
+
+/* Read what's left of a request's body, so the reply reaches the page
+ * rather than the connection being reset under it */
+static void drain(httpd_req_t *req, size_t left, uint8_t *buf, size_t size)
+{
+	int timeouts = 0;
+	while (left) {
+		int n = httpd_req_recv(req, (char *)buf, left < size ? left : size);
+		if (n == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 3) continue;
+		if (n <= 0) return;
+		left -= (size_t)n;
 	}
 }
 
@@ -201,46 +216,76 @@ static esp_err_t on_list(httpd_req_t *req)
 static QueueHandle_t upload_q;
 static uint64_t upload_expect;
 static uint32_t upload_id;
+static char piece_error[160], piece_file[80];	/* the reply to the piece being taken in */
+
+static void say(const char *why) { strlcpy(piece_error, why, sizeof(piece_error)); }
+
+static void upload_reply(httpd_req_t *req)
+{
+	reply(req, piece_error[0] ? piece_error : NULL, piece_file[0] ? piece_file : NULL);
+	piece_error[0] = piece_file[0] = 0;
+}
+
+static void upload_piece_in(httpd_req_t *req, uint8_t *buf, size_t *got_out);
 
 /* One piece of an upload, in the upload task */
 static void upload_piece(httpd_req_t *req)
 {
+	static uint8_t *buf;
+	if (!buf) buf = heap_caps_malloc(16384, MALLOC_CAP_SPIRAM);
+	if (!buf) {
+		reply(req, "The Mini ran out of memory.", NULL);
+		return;
+	}
+	size_t got = 0;
+	piece_busy = true;
+	upload_piece_in(req, buf, &got);
+	piece_busy = false;
+	drain(req, req->content_len - got, buf, 16384);
+	upload_reply(req);
+}
+
+static void upload_piece_in(httpd_req_t *req, uint8_t *buf, size_t *got_out)
+{
 	char why[160] = "";
 	uint64_t offset = header_u64(req, "X-Disk-Offset");
 	bool last = header_on(req, "X-Disk-Last");
+	upload_seen_at = esp_timer_get_time();
 	if (offset == 0) {
 		char name[96] = "";
 		httpd_req_get_hdr_value_str(req, "X-Disk-Name", name, sizeof(name));
 		url_decode(name);
 		uint64_t size = header_u64(req, "X-Disk-Size");
-		forget_stale_upload();
+		/* An upload starting over (the page tried again after a drop), or
+		 * another page's: uploads come one piece at a time through here, so
+		 * the old one isn't mid-piece. It gives way. */
+		if (disk_job.state == JOB_RUNNING && disk_job.kind == JOB_UPLOAD) {
+			disks_in_abort();
+			disks_job_finish(false, "Another upload took over.");
+		}
 		if (!disks_job_claim(JOB_UPLOAD, name[0] ? name : "Disk", size)) {
-			reply(req, "Another disk is still coming in. Try again when it's done.", NULL);
+			say("Another disk is still coming in. Try again when it's done.");
 			return;
 		}
 		upload_id = disk_job.id;
 		upload_expect = 0;
-		last_piece_at = esp_timer_get_time();
 		if (!disks_in_begin(name, size, header_on(req, "X-Disk-Deflate"), why, sizeof(why))) {
 			disks_job_finish(false, why);
-			reply(req, why, NULL);
+			say(why);
 			return;
 		}
 		ESP_LOGI(TAG, "upload of %s (%llu KB) starting", name, (unsigned long long)(size / 1024));
 	} else if (disk_job.state != JOB_RUNNING || disk_job.id != upload_id || offset != upload_expect) {
-		reply(req, disk_job.state == JOB_FAILED && disk_job.id == upload_id ? disk_job.why : "The upload stopped part way. Try again.", NULL);
+		say(disk_job.state == JOB_FAILED && disk_job.id == upload_id ? disk_job.why : "The upload stopped part way. Try again.");
 		return;
 	}
 	if (req->content_len > PIECE_MAX) {
 		disks_in_abort();
 		disks_job_finish(false, "The upload went wrong. Try again.");
-		reply(req, disk_job.why, NULL);
+		say(disk_job.why);
 		return;
 	}
-	static uint8_t *buf;
-	if (!buf) buf = heap_caps_malloc(16384, MALLOC_CAP_SPIRAM);
-	bool ok = buf != NULL;
-	if (!ok) snprintf(why, sizeof(why), "The Mini ran out of memory.");
+	bool ok = true;
 	size_t got = 0;
 	int timeouts = 0;
 	while (ok && got < req->content_len) {
@@ -253,24 +298,26 @@ static void upload_piece(httpd_req_t *req)
 			break;
 		}
 		got += (size_t)n;
+		*got_out = got;
+		upload_seen_at = esp_timer_get_time();
 		ok = disks_in_feed(buf, (size_t)n, why, sizeof(why));
 	}
 	upload_expect += got;
-	last_piece_at = esp_timer_get_time();
+	upload_seen_at = esp_timer_get_time();
 	disk_job.done = header_u64(req, "X-Disk-Done");
 	if (ok && last) ok = disks_in_end(why, sizeof(why));
 	if (!ok) {
 		disks_in_abort();
 		disks_job_finish(false, why);
-		reply(req, why, NULL);
+		say(why);
 		return;
 	}
 	if (last) {
 		disk_job.done = disk_job.total;
 		disks_job_finish(true, NULL);
 		if (setup_state.active && disks_any_bootable()) setup_state.disk_ok = true;
+		strlcpy(piece_file, disk_job.file, sizeof(piece_file));
 	}
-	reply(req, NULL, last ? disk_job.file : NULL);
 }
 
 static void upload_task(void *arg)
@@ -322,13 +369,7 @@ static esp_err_t on_ours(httpd_req_t *req)
 
 static void restart_task(void *arg)
 {
-	char *file = arg;
 	vTaskDelay(pdMS_TO_TICKS(300));	/* the reply goes out first */
-	if (file) {
-		mac_pause();
-		disks_remove(file);
-		free(file);
-	}
 	board_controls_press(2);	/* saves and flushes, then restarts the board */
 	vTaskDelete(NULL);
 }
@@ -372,10 +413,14 @@ static esp_err_t on_remove(httpd_req_t *req)
 	if (!found) return reply(req, "That disk isn't on the SD card.", NULL);
 	if (boots && booting == 1) return reply(req, "That's the only disk that can start up your Mac.", NULL);
 	if (disk_job.state == JOB_RUNNING) return reply(req, "Wait until the disk that's coming in is done.", NULL);
-	char *copy = strdup(file);
-	if (!copy) return reply(req, "The Mini ran out of memory.", NULL);
+	/* The Mac holds the disk open: stop it first, and keep it stopped until the restart */
+	if (!mac_pause()) return reply(req, "Your Mac didn't pause, so the disk wasn't removed. Try again.", NULL);
+	if (!disks_remove(file)) {
+		mac_resume();
+		return reply(req, "The Mini couldn't remove that disk from its SD card.", NULL);
+	}
 	reply(req, NULL, NULL);
-	xTaskCreatePinnedToCore(restart_task, "remove", 4096, copy, 5, NULL, 0);
+	xTaskCreatePinnedToCore(restart_task, "remove", 4096, NULL, 5, NULL, 0);
 	return ESP_OK;
 }
 
@@ -512,7 +557,11 @@ static void copy_task(void *arg)
 			ok = send_out(req, tail, sizeof(tail));
 		}
 		if (ok) ok = httpd_resp_send_chunk(req, NULL, 0) == ESP_OK;
-		if (!ok) snprintf(why, sizeof(why), "The copy stopped part way. Try again.");
+		if (!ok) {
+			snprintf(why, sizeof(why), "The copy stopped part way. Try again.");
+			/* Close it unfinished, so the browser marks the download failed rather than waiting */
+			httpd_sess_trigger_close(req->handle, httpd_req_to_sockfd(req));
+		}
 		ESP_LOGI(TAG, "copy of %s %s (%llu KB)", disk_job.file, ok ? "sent" : "stopped",
 		         (unsigned long long)(disk_job.done / 1024));
 	}
@@ -527,7 +576,7 @@ static void copy_task(void *arg)
 	mac_resume();
 	disks_job_finish(ok, why);
 	httpd_req_async_handler_complete(req);
-	vTaskDelete(NULL);
+	vTaskDeleteWithCaps(NULL);
 }
 
 static esp_err_t on_copy(httpd_req_t *req)
@@ -554,11 +603,16 @@ static esp_err_t on_copy(httpd_req_t *req)
 	}
 	strlcpy(disk_job.file, file, sizeof(disk_job.file));
 	httpd_req_t *copy;
-	if (httpd_req_async_handler_begin(req, &copy) != ESP_OK ||
-	    xTaskCreatePinnedToCoreWithCaps(copy_task, "disk copy", 8192, copy, 4, NULL, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
+	if (httpd_req_async_handler_begin(req, &copy) != ESP_OK) {
 		disks_job_finish(false, "The Mini ran out of memory.");
 		httpd_resp_set_status(req, "503 Service Unavailable");
 		return httpd_resp_sendstr(req, "The Mini ran out of memory.");
+	}
+	if (xTaskCreatePinnedToCoreWithCaps(copy_task, "disk copy", 8192, copy, 4, NULL, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
+		disks_job_finish(false, "The Mini ran out of memory.");
+		httpd_resp_set_status(copy, "503 Service Unavailable");
+		httpd_resp_sendstr(copy, "The Mini ran out of memory.");
+		httpd_req_async_handler_complete(copy);
 	}
 	return ESP_OK;
 }

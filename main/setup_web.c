@@ -712,6 +712,7 @@ void setup_web_start(void)
 	cfg.max_uri_handlers = 24;
 	cfg.lru_purge_enable = true;
 	cfg.recv_wait_timeout = 30;
+	cfg.send_wait_timeout = 30;	/* a browser asking where to save a disk copy stops reading for a while */
 	cfg.core_id = 0;
 	if (httpd_start(&server, &cfg) != ESP_OK) {
 		ESP_LOGE(TAG, "web server failed");
