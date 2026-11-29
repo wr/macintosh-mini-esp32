@@ -54,7 +54,7 @@ public:
 		: monitor_desc(modes, d, id) {}
 	void switch_to_current_mode(void) override;
 	void set_palette(uint8 *pal, int num) override;
-	void set_gamma(uint8 *gamma, int num) override {}
+	void set_gamma(uint8 *gamma, int num) override;
 };
 
 static esp32_monitor_desc *monitor;
@@ -87,6 +87,17 @@ void esp32_monitor_desc::set_palette(uint8 *pal, int num)
 	memcpy(palette_rgb, pal, (num < 256 ? num : 256) * 3);
 	palette_version++;
 	full_redraw = true;
+}
+
+/* Upstream builds the gamma ramp in the same array that holds the Mac's
+ * colours, and hands us that array. We don't use the ramp (the colours we get
+ * already have gamma applied), so put the colours back. Otherwise the next
+ * time the Mac sets only some colours, the rest come out as ramp greys: a
+ * screen saver sets all but black, and its black turned white. */
+void esp32_monitor_desc::set_gamma(uint8 *gamma, int num)
+{
+	(void)num;
+	memcpy(gamma, palette_rgb, sizeof(palette_rgb));
 }
 
 static void apply_mode(const video_mode &mode)
