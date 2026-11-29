@@ -102,7 +102,8 @@ static const char STYLE[] =
 	".row button{width:auto;margin:0;padding:0 14px;min-height:46px;border-radius:8px;box-shadow:none}"
 	".check{display:flex;gap:10px;align-items:center;margin-top:18px;font-weight:600}"
 	".check input{width:24px;min-height:24px;height:24px;margin:0;accent-color:#000}"
-	"input[type=range]{padding:0;border:0;accent-color:#000}";
+	"input[type=range]{padding:0;border:0;accent-color:#000}"
+	".range{display:flex;gap:10px;align-items:center;font-size:14px}.range input{flex:1;min-width:0}";
 
 static void page_alloc(page_t *b)
 {
@@ -299,9 +300,32 @@ static esp_err_t rom_page(httpd_req_t *req, const char *error)
 	return page_send(req, &b);
 }
 
-static void put_time(page_t *b, const char *id, const char *name, int minutes)
+/* "10:00 PM" */
+static void time_text(char *out, size_t size, int minutes)
 {
-	put(b, "<input id=\"%s\" name=\"%s\" type=\"time\" value=\"%02d:%02d\">", id, name, minutes / 60, minutes % 60);
+	int h = minutes / 60 % 24;
+	snprintf(out, size, "%d:%02d %s", h % 12 ? h % 12 : 12, minutes % 60, h < 12 ? "AM" : "PM");
+}
+
+/* A menu of dimming times like the control panel's: sunset (or sunrise) first,
+ * then every half hour from start, and the chosen time if it's between them */
+static void put_dim_menu(page_t *b, const char *id, const char *name, int value, int sun, const char *sun_name, int start,
+                         bool sun_known)
+{
+	char t[12];
+	put(b, "<select id=\"%s\" name=\"%s\"><option value=\"%s\"%s%s>%s</option><option disabled>&#8212;&#8212;</option>",
+	    id, name, sun == DIM_SUNSET ? "sunset" : "sunrise", value == sun ? " selected" : "", sun_known ? "" : " disabled",
+	    sun_name);
+	for (int i = 0; i < 48; i++) {
+		int m = (start + i * 30) % (24 * 60);
+		time_text(t, sizeof(t), m);
+		put(b, "<option value=\"%d\"%s>%s</option>", m, value == m ? " selected" : "", t);
+		if (value != sun && value % 30 && value / 30 * 30 == m) {
+			time_text(t, sizeof(t), value);
+			put(b, "<option value=\"%d\" selected>%s</option>", value, t);
+		}
+	}
+	put(b, "</select>");
 }
 
 /* The settings form, in a window's body */
@@ -326,14 +350,23 @@ static void put_settings(page_t *b, bool starting, const char *note)
 	}
 	put(b, "</select>");
 
+	bool place = settings_tz_has_place(s.tz_name);
 	put(b, "<label class=\"check\"><input id=\"d\" name=\"dim_on\" type=\"checkbox\" value=\"1\"%s>Dim at night</label>"
 	        "<div class=\"row\"><div><label for=\"f1\">From</label>", s.dim_on ? " checked" : "");
-	put_time(b, "f1", "dim_from", s.dim_from);
+	put_dim_menu(b, "f1", "dim_from", s.dim_from, DIM_SUNSET, "Sunset", 12 * 60, place);
 	put(b, "</div><div><label for=\"f2\">Until</label>");
-	put_time(b, "f2", "dim_until", s.dim_until);
+	put_dim_menu(b, "f2", "dim_until", s.dim_until, DIM_SUNRISE, "Sunrise", 0, place);
 	put(b, "</div></div><label for=\"l\">How dim</label>"
-	        "<input id=\"l\" name=\"dim_level\" type=\"range\" min=\"2\" max=\"100\" value=\"%d\">"
-	        "<p class=\"small\">Turning the dial at night still works; it holds until the next dimming time.</p>"
+	        "<div class=\"range\"><span>Off</span><input id=\"l\" name=\"dim_level\" type=\"range\" min=\"0\" max=\"100\" value=\"%d\"></div>",
+	    s.dim_level);
+	int sunset, sunrise;
+	if ((s.dim_from == DIM_SUNSET || s.dim_until == DIM_SUNRISE) && settings_sun_times(s.tz_name, &sunset, &sunrise)) {
+		char from[12], until[12];
+		time_text(from, sizeof(from), s.dim_from == DIM_SUNSET ? sunset : s.dim_from);
+		time_text(until, sizeof(until), s.dim_until == DIM_SUNRISE ? sunrise : s.dim_until);
+		put(b, "<p class=\"small\" style=\"margin:12px 0 0\">Tonight %s to %s.</p>", from, until);
+	}
+	put(b, "<p class=\"small\" style=\"margin:12px 0 0\">Turn the dial to override the schedule.</p>"
 	        "<button type=\"submit\">%s</button></form>"
 	        "<p class=\"small\" style=\"margin:22px 0 0\">Software version %s. %s</p>"
 	        "<script>"
@@ -343,7 +376,7 @@ static void put_settings(page_t *b, bool starting, const char *note)
 	        "if(!c)return;this.disabled=true;this.textContent=\"Playing…\";"
 	        "try{await fetch(\"/play\",{method:\"POST\",body:\"chime=\"+encodeURIComponent(c)})}catch(e){}"
 	        "this.disabled=false;this.innerHTML=\"&#9654; Play\"}</script>",
-	    s.dim_level, starting ? "Start my Mac" : "Save", update_version(), update_status,
+	    starting ? "Start my Mac" : "Save", update_version(), update_status,
 	    s.tz_name[0] ? "" : "try{var z=Intl.DateTimeFormat().resolvedOptions().timeZone,e=document.getElementById(\"z\");"
 	                        "for(var i=0;i<e.options.length;i++)if(e.options[i].text===z)e.selectedIndex=i}catch(e){}");
 }
@@ -548,10 +581,14 @@ static esp_err_t on_rom_url(httpd_req_t *req)
 	return err;
 }
 
-static int parse_time(const char *t, int fallback)
+/* "sunset" or "sunrise" (whichever sun is), minutes after midnight, or "22:00" */
+static int parse_time(const char *t, int sun, int fallback)
 {
 	int h, m;
-	return sscanf(t, "%d:%d", &h, &m) == 2 && h >= 0 && h < 24 && m >= 0 && m < 60 ? h * 60 + m : fallback;
+	if (strcmp(t, sun == DIM_SUNSET ? "sunset" : "sunrise") == 0) return sun;
+	if (sscanf(t, "%d:%d", &h, &m) == 2) return h >= 0 && h < 24 && m >= 0 && m < 60 ? h * 60 + m : fallback;
+	if (sscanf(t, "%d", &m) == 1) return m >= 0 && m < 24 * 60 ? m : fallback;
+	return fallback;
 }
 
 static esp_err_t on_settings(httpd_req_t *req)
@@ -564,11 +601,11 @@ static esp_err_t on_settings(httpd_req_t *req)
 	form_get(body, "chime", s.chime, sizeof(s.chime));
 	if (form_get(body, "tz", v, sizeof(v)) && settings_tz_rule(v)) strlcpy(s.tz_name, v, sizeof(s.tz_name));
 	s.dim_on = form_get(body, "dim_on", v, sizeof(v));
-	if (form_get(body, "dim_from", v, sizeof(v))) s.dim_from = parse_time(v, s.dim_from);
-	if (form_get(body, "dim_until", v, sizeof(v))) s.dim_until = parse_time(v, s.dim_until);
+	if (form_get(body, "dim_from", v, sizeof(v))) s.dim_from = parse_time(v, DIM_SUNSET, s.dim_from);
+	if (form_get(body, "dim_until", v, sizeof(v))) s.dim_until = parse_time(v, DIM_SUNRISE, s.dim_until);
 	if (form_get(body, "dim_level", v, sizeof(v))) {
 		int l = atoi(v);
-		s.dim_level = l < 2 ? 2 : l > 100 ? 100 : l;
+		s.dim_level = l < 0 ? 0 : l > 100 ? 100 : l;
 	}
 	free(body);
 	char why[120] = "";

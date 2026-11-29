@@ -1,11 +1,10 @@
 /*
- * MiniPanel.c - the Macintosh Mini control panel
+ * MiniPanel.c - Maclock Setup, the Mini's control panel
  *
  * The Mini's settings in Mac OS: startup chime, time zone, brightness and night
  * dimming, the same settings as the phone's settings page. It's an application
  * control panel (file type APPC, like Mac OS 8's Appearance and Monitors &
- * Sound) for the Control Panels folder; the Mini Status extension's Settings
- * item opens it.
+ * Sound) for the Control Panels folder; Maclock Status's menu opens it.
  *
  * It talks to the Mini's firmware the way the extension does (../MiniLink.h)
  * and asks again every second, so turning the dial or changing a setting on
@@ -62,6 +61,7 @@ enum {
 	kLeft = 56,	/* controls and text, right of the icons */
 	kGeneva = 3,
 	kPollTicks = 60,
+	kRetryTicks = 600,	/* when the Mini isn't answering: each try waits a second */
 	kZoneBytes = 12000,
 	kMaxZones = 600,
 	kMaxCities = 160,
@@ -96,7 +96,7 @@ static RGBColor kBlack = {0, 0, 0};
 static RGBColor kGrey = {0x7777, 0x7777, 0x7777};
 
 static WindowPtr gWin;
-static Boolean gQuit, gActive = true, gHaveState;
+static Boolean gQuit, gActive = true, gHaveState, gLinkUp;
 static MiniState gState;
 static MiniSettings gSet;
 static unsigned long gLastPoll;
@@ -105,8 +105,9 @@ static ControlHandle gChime, gPlay, gZone, gBright, gDim, gFrom, gUntil, gLevel;
 static ControlHandle gGroups[3];
 static MenuHandle gChimeMenu, gFromMenu, gUntilMenu, gZoneMenu, gRegions, gCities[kRegionCount];
 static short gChimeCount;
-static short gFromTimes[50], gFromCount, gUntilTimes[50], gUntilCount;
+static short gFromTimes[52], gFromCount, gUntilTimes[52], gUntilCount;	/* sun, line, 48 half hours, one more */
 static Boolean gDimLabelsOn;	/* how the dimming labels were last drawn */
+static Str255 gHintShown;	/* the line under How dim, as last drawn */
 
 static Ptr gZoneData;	/* from the Mini: count, then the names */
 static unsigned char *gZoneNames[kMaxZones];	/* "America/New_York" */
@@ -117,7 +118,7 @@ static short gTopZone[8], gTopCount;	/* zones in no region (UTC), at the end of 
 static short gCheckedMenu, gCheckedItem;
 
 /* Where things go: the label rectangles, so they can be redrawn alone */
-static Rect gFromLabel, gUntilLabel, gLevelLabel, gDimHint, gFooter;
+static Rect gFromLabel, gUntilLabel, gLevelLabel, gOffLabel, gDimHint, gFooter;
 
 /* ---------------------------------------------------------------- text */
 
@@ -214,7 +215,7 @@ static Boolean LoadZones(void)
 	unsigned char *p;
 	short i;
 	gZoneData = NewPtr(kZoneBytes);
-	if (!gZoneData || LinkStatus(kZonesCall, gZoneData, kZoneBytes) != noErr) return false;
+	if (!gZoneData || LinkStatus(kZonesCall, gZoneData, kZoneBytes, NULL) != noErr) return false;
 	gZoneCount = *(short *)gZoneData;
 	if (gZoneCount > kMaxZones) gZoneCount = kMaxZones;
 	gCityNames = NewPtr((long)gZoneCount * kNameSize);
@@ -296,21 +297,26 @@ static void FindZone(short zone, short *menu, short *item)
 		}
 }
 
-/* Every half hour from start, and extra if it's a time the phone set that isn't
- * on the half hour. A disabled pop-up greys its text only for the menu's first
- * 31 items, so the From menu starts at noon and the evening comes first. */
-static void FillTimeMenu(MenuHandle m, short *times, short *count, short extra, short start)
+/* Sunset (or sunrise), a line, then every half hour from start, and extra if
+ * it's a time the phone set that isn't on the half hour. A disabled pop-up greys
+ * its text only for the menu's first 31 items, so the From menu starts at noon
+ * and the evening comes first. */
+static void FillTimeMenu(MenuHandle m, short *times, short *count, short extra, short start, short sun)
 {
 	short i, t;
 	Str15 s;
 	*count = 0;
 	ClearMenu(m);
+	times[(*count)++] = sun;
+	times[(*count)++] = -1;	/* the line */
 	for (i = 0; i < 48; i++) {
 		t = (start + i * 30) % (24 * 60);
 		times[(*count)++] = t;
-		if (extra % 30 && extra / 30 * 30 == t) times[(*count)++] = extra;
+		if (extra < 24 * 60 && extra % 30 && extra / 30 * 30 == t) times[(*count)++] = extra;
 	}
-	for (i = 0; i < *count; i++) {
+	AddItem(m, sun == kSunset ? "\pSunset" : "\pSunrise");
+	AppendMenu(m, "\p(-");
+	for (i = 2; i < *count; i++) {
 		TimeText(times[i], s);
 		AddItem(m, s);
 	}
@@ -410,14 +416,43 @@ static void DrawSun(short h, short v, short radius, short rays, Boolean filled)
 	MoveTo(h + radius, v - radius); LineTo(h + radius + rays, v - radius - rays);
 }
 
+/* "Tonight 4:31 PM to 6:57 AM. " when the schedule follows the sun */
+static void HintText(unsigned char *s)
+{
+	Str15 t;
+	short from = gSet.dimFrom == kSunset ? gSet.sunset : gSet.dimFrom;
+	short until = gSet.dimUntil == kSunrise ? gSet.sunrise : gSet.dimUntil;
+	s[0] = 0;
+	if (gHaveState && (gSet.dimFrom == kSunset || gSet.dimUntil == kSunrise) && from >= 0 && from < 24 * 60 &&
+	    until >= 0 && until < 24 * 60) {
+		CCat(s, "Tonight ");
+		TimeText(from, t);
+		PCat(s, t);
+		CCat(s, " to ");
+		TimeText(until, t);
+		PCat(s, t);
+		CCat(s, ". ");
+	}
+	CCat(s, "Turn the dial to override the schedule.");
+}
+
+static void DrawDimHint(Boolean on, Boolean erase)
+{
+	HintText(gHintShown);
+	if (erase) EraseRect(&gDimHint);
+	Hint(gHintShown, gDimHint.bottom - 3, on);
+}
+
 static void DrawDimLabels(Boolean erase)
 {
 	Boolean on = gActive && gHaveState && (gSet.flags & kDimOn);
 	Label("\pFrom", &gFromLabel, on, erase);
 	Label("\puntil", &gUntilLabel, on, erase);
 	Label("\pHow dim", &gLevelLabel, on, erase);
-	if (erase) EraseRect(&gDimHint);
-	Hint("\pTurning the dial still works at night.", gDimHint.bottom - 3, on);
+	if (erase) EraseRect(&gOffLabel);
+	UseFont(kGeneva, 9, on);
+	DrawWords("\pOff", gOffLabel.left, gOffLabel.bottom - 2, on);
+	DrawDimHint(on, erase);
 	gDimLabelsOn = on;
 }
 
@@ -499,6 +534,11 @@ static void UpdateEnables(Boolean draw)
 	Enable(gLevel, dim, draw);
 	for (i = 0; i < 3; i++) Enable(gGroups[i], gActive, false);	/* drawing one would cover what's inside */
 	if (draw && dim != gDimLabelsOn) DrawDimLabels(true);
+	else if (draw) {
+		Str255 s;
+		HintText(s);
+		if (!SameBytes(s, gHintShown, s[0] + 1)) DrawDimHint(dim, true);
+	}
 }
 
 static void SetValue(ControlHandle c, short v)
@@ -506,15 +546,19 @@ static void SetValue(ControlHandle c, short v)
 	if (GetControlValue(c) != v) SetControlValue(c, v);
 }
 
-static void SetTimePopup(ControlHandle c, MenuHandle m, short *times, short *count, short value, short start)
+static void SetTimePopup(ControlHandle c, MenuHandle m, short *times, short *count, short value, short start, short sun)
 {
 	short i;
 	for (i = 0; i < *count && times[i] != value; i++) {}
 	if (i == *count) {
-		FillTimeMenu(m, times, count, value, start);
+		FillTimeMenu(m, times, count, value, start, sun);
 		SetControlMaximum(c, *count);
 		for (i = 0; i < *count && times[i] != value; i++) {}
+		if (i == *count) i = 2;	/* not a time the panel knows: show the first one */
 	}
+	/* Sunset and sunrise need the time zone's place */
+	if (gSet.flags & kSunKnown) EnableItem(m, 1);
+	else DisableItem(m, 1);
 	SetValue(c, i + 1);
 }
 
@@ -530,8 +574,8 @@ static void ShowSettings(void)
 	SetValue(gChime, gSet.chime > 0 && gSet.chime <= gChimeCount ? gSet.chime : gChimeCount + 2);
 	SetValue(gBright, gSet.brightness < 2 ? 2 : gSet.brightness);
 	SetValue(gDim, (gSet.flags & kDimOn) != 0);
-	SetTimePopup(gFrom, gFromMenu, gFromTimes, &gFromCount, gSet.dimFrom, kFromStart);
-	SetTimePopup(gUntil, gUntilMenu, gUntilTimes, &gUntilCount, gSet.dimUntil, 0);
+	SetTimePopup(gFrom, gFromMenu, gFromTimes, &gFromCount, gSet.dimFrom, kFromStart, kSunset);
+	SetTimePopup(gUntil, gUntilMenu, gUntilTimes, &gUntilCount, gSet.dimUntil, 0, kSunrise);
 	SetValue(gLevel, gSet.dimLevel);
 }
 
@@ -565,7 +609,7 @@ static void MakeWindow(void)
 
 	SetRect(&r, 0, 0, kWidth, kHeight);
 	OffsetRect(&r, (b.right - kWidth) / 2, 44);
-	gWin = NewCWindow(NULL, &r, "\pMacintosh Mini", false, noGrowDocProc, (WindowPtr)-1, true, 0);
+	gWin = NewCWindow(NULL, &r, "\pMaclock Setup", false, noGrowDocProc, (WindowPtr)-1, true, 0);
 	SetPort(gWin);
 	RGBBackColor(&kBackground);
 	UseFont(0, 12, true);
@@ -578,7 +622,7 @@ static void MakeWindow(void)
 	gZoneMenu = LoadMenu(kZoneMenu);
 	{
 		unsigned char names[512];
-		if (LinkStatus(kChimesCall, names, sizeof(names)) != noErr) names[0] = 0;
+		if (!gLinkUp || LinkStatus(kChimesCall, names, sizeof(names), NULL) != noErr) names[0] = 0;
 		name = names + 1;
 		for (i = 0; i < names[0]; i++) {
 			AddItem(gChimeMenu, name);
@@ -588,8 +632,8 @@ static void MakeWindow(void)
 	}
 	AppendMenu(gChimeMenu, "\p(-");
 	AppendMenu(gChimeMenu, "\pNone");
-	FillTimeMenu(gFromMenu, gFromTimes, &gFromCount, 0, kFromStart);
-	FillTimeMenu(gUntilMenu, gUntilTimes, &gUntilCount, 0, 0);
+	FillTimeMenu(gFromMenu, gFromTimes, &gFromCount, 0, kFromStart, kSunset);
+	FillTimeMenu(gUntilMenu, gUntilTimes, &gUntilCount, 0, 0, kSunrise);
 	AppendMenu(gZoneMenu, "\px");
 
 	/* Controls draw in the reverse order they're made: the group boxes last, so
@@ -613,7 +657,12 @@ static void MakeWindow(void)
 	h = gUntilLabel.right + 6;
 	gUntil = NewPopup(246, h, 100, kUntilMenu);
 	SetRect(&gLevelLabel, kLeft, 280, kLeft + StringWidth("\pHow dim"), 280 + fi.ascent + fi.descent);
-	gLevel = NewSlider(279, gLevelLabel.right + 8, gLevelLabel.right + 168);
+	/* "Off" at the slider's left end, in the hints' font, level with its track */
+	UseFont(kGeneva, 9, true);
+	SetRect(&gOffLabel, gLevelLabel.right + 8, 280, gLevelLabel.right + 8 + StringWidth("\pOff"), 291);
+	UseFont(0, 12, true);
+	gLevel = NewSlider(279, gOffLabel.right + 4, gOffLabel.right + 164);
+	SetControlMinimum(gLevel, 0);
 	SetRect(&gDimHint, kLeft, 305, 380, 317);
 
 	SetRect(&r, 10, 6, kWidth - 10, 74);
@@ -734,7 +783,7 @@ static void Click(Point where)
 		LinkControl(kSetDimCall, !v);
 	} else if (c == gFrom || c == gUntil) {
 		short from = gFromTimes[GetControlValue(gFrom) - 1], until = gUntilTimes[GetControlValue(gUntil) - 1];
-		if (from != gSet.dimFrom || until != gSet.dimUntil) {
+		if (from >= 0 && until >= 0 && (from != gSet.dimFrom || until != gSet.dimUntil)) {
 			gSet.dimFrom = from;
 			gSet.dimUntil = until;
 			LinkControl2(kSetTimesCall, from, until);
@@ -749,10 +798,12 @@ static Boolean Poll(void)
 {
 	MiniState s;
 	MiniSettings p;
+	unsigned short n = 0;
 	Boolean ok, footer;
 	gLastPoll = TickCount();
-	ok = LinkStatus(kStatusCall, &s, sizeof(s)) == noErr && s.version == kLinkVersion &&
-	     LinkStatus(kSettingsCall, &p, sizeof(p)) == noErr && p.version == kLinkVersion;
+	ok = LinkStatus(kStatusCall, &s, sizeof(s), NULL) == noErr && s.version == kLinkVersion &&
+	     LinkStatus(kSettingsCall, &p, sizeof(p), &n) == noErr && p.version == kLinkVersion;
+	if (ok && n < sizeof(p)) p.sunset = p.sunrise = -1;	/* a Mini from before sunset dimming */
 	if (!ok) {
 		if (gHaveState) {
 			gHaveState = false;
@@ -876,16 +927,21 @@ int main(void)
 		return 0;
 	}
 	SetupMenus();
-	OpenLink();
-	LoadZones();
+	/* Each request to a Mac that isn't a Mini waits a second for nothing: ask
+	 * once, and leave out the lists if nothing answers */
+	{
+		MiniState s;
+		gLinkUp = OpenLink() == noErr && LinkStatus(kStatusCall, &s, sizeof(s), NULL) == noErr;
+	}
+	if (gLinkUp) LoadZones();
 	BuildZoneMenus();
 	MakeWindow();
 	Poll();
 
 	while (!gQuit) {
 		if (WaitNextEvent(everyEvent, &e, 20, NULL)) DoEvent(&e);
-		if (TickCount() - gLastPoll >= kPollTicks) Poll();
+		if (TickCount() - gLastPoll >= (gHaveState ? kPollTicks : kRetryTicks)) Poll();
 	}
-	/* The modem port stays open: the Mini Status extension uses it too */
+	/* The modem port stays open: Maclock Status uses it too */
 	return 0;
 }

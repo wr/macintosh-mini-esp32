@@ -1,6 +1,7 @@
 # Build a release from a version tag (v0.2.0, matching version.txt) and
 # publish it twice: as GitHub release assets, which Minis update themselves
 # from, and on GitHub Pages with the install page, which flashes it over USB.
+# The release also carries the Mac OS software as Maclock.sit.
 #
 # SPDX-License-Identifier: GPL-2.0-or-later
 name: Release
@@ -66,21 +67,40 @@ jobs:
         with:
           path: site/
 
+  # The Mac OS software (Maclock Status and Maclock Setup), as a .sit to download
+  mac:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: bash
+        run: |
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          mac/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: mac/build/Maclock.sit
+
   release:
-    needs: build
+    needs: [build, mac]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: firmware
           path: out
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac
+          path: out
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
-            --notes "Minis on Wi-Fi install this by themselves at their next start. To install it by hand, use the install page." \
-            out/macintosh-mini-esp32.bin
+            --notes "Minis on Wi-Fi install this by themselves at their next start. To install it by hand, use the install page. Maclock.sit is the Mac OS software for the Mini: a menu bar item and a control panel, for Mac OS 8 or later." \
+            out/macintosh-mini-esp32.bin out/Maclock.sit
 
   pages:
     needs: release
