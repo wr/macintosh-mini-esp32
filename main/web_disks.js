@@ -19,7 +19,7 @@ var MiniDisks = (function () {
   function size(n) {
     var mb = n / 1048576;
     if (mb >= 1024) return (mb / 1024).toFixed(1).replace(/\.0$/, "") + " GB";
-    return mb >= 1 ? Math.round(mb) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
+    return mb >= 1 ? Math.round(mb) + " MB" : (n ? Math.max(1, Math.round(n / 1024)) : 0) + " KB";
   }
   function quoted(s) { return "“" + s + "”"; }
   function post(url, fields) {
