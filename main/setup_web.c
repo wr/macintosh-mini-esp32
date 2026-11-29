@@ -111,6 +111,9 @@ static const char STYLE[] =
 	".linkbtn{display:inline;width:auto;margin:0;padding:0;min-height:0;border:0;border-radius:0;box-shadow:none;"
 	"background:none;font:inherit;text-decoration:underline;color:#000}.linkbtn:active{background:none;color:#000}"
 	".prog{border:2px solid #000;height:22px;padding:2px;margin:6px 0 14px}"
+	".up{margin-top:14px}.hint{font-size:13px;color:#555;margin:8px 0 0}"
+	".addrow{display:flex;gap:8px;margin-top:10px}.addrow input{min-height:42px;padding:8px 10px;flex:1;min-width:0}"
+	".addrow button{width:auto;margin:0;min-height:42px;padding:0 14px;border-radius:8px;box-shadow:none}"
 	".prog i{display:block;height:100%;background:repeating-linear-gradient(90deg,#000 0 6px,#555 6px 8px)}";
 
 static void page_alloc(page_t *b)
@@ -336,13 +339,11 @@ static esp_err_t own_disk_page(httpd_req_t *req)
 		put_error(&b, disk_job.why);
 	else if (disk_job.state == JOB_DONE && (disk_job.kind == JOB_UPLOAD || disk_job.kind == JOB_LINK))
 		put_error(&b, "That disk can't start up the Mac: it has no System Folder. Add one that can, or use Mac OS 8.1.");
-	char free_text[24];
-	disks_size_text(board_card_free_mb() * 1024 * 1024, free_text, sizeof(free_text));
-	put(&b, "<div id=\"add\"></div><form method=\"post\" action=\"/disk-choice\">"
-	        "<p class=\"small\" style=\"margin-top:22px\">The SD card has %s free. "
+	put(&b, "<p>Your Mac starts up from the disk you add here.</p><div id=\"add\"></div>"
+	        "<form method=\"post\" action=\"/disk-choice\"><p class=\"small\" style=\"margin-top:22px\">"
 	        "<button class=\"linkbtn\" name=\"choice\" value=\"ours\" type=\"submit\">Use Mac OS 8.1 instead</button></p></form>"
 	        "<script>%s\nMiniDisks.setupAdd(document.getElementById(\"add\"));</script>",
-	    free_text, web_disks_js);
+	    web_disks_js);
 	return page_send(req, &b);
 }
 
