@@ -1,0 +1,583 @@
+/*
+ * disks_web.c - the Disks window's side on the Mini: the list, disks
+ * coming in (uploads and links), switching the startup disk, removing one,
+ * and sending a copy back
+ *
+ *   GET  /disks.json          the disks, free space and the transfer going on
+ *   POST /disks/upload        a piece of an upload (headers below), in order
+ *   POST /disks/link          url=…: download a disk from a link
+ *   POST /disks/ours          download our Mac OS 8.1 disk again
+ *   POST /disks/restart       [file=…]: start up from that disk; restarts
+ *   POST /disks/remove        file=…: remove it from the card; restarts
+ *   GET  /disks/copy?file=…   the disk, gzip-encoded; the Mac pauses meanwhile
+ *
+ * An upload comes in pieces of about 1 MB, so the page never holds more than
+ * that and the web server is never held up for long: X-Disk-Name (URI-encoded),
+ * X-Disk-Size (the file's bytes), X-Disk-Offset (bytes sent before this
+ * piece), X-Disk-Done (bytes of the file read so far, for progress),
+ * X-Disk-Deflate: 1 when the page compressed it (raw deflate, all pieces one
+ * stream), and X-Disk-Last: 1 on the last. Uploads and copies run in their
+ * own tasks, so the screen keeps streaming meanwhile.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#include "disks_web.h"
+#include "board.h"
+#include "board_controls.h"
+#include "disks.h"
+#include "downloads.h"
+#include "mac_pause.h"
+#include "setup.h"
+#include "setup_screen.h"
+#include "web_screen.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "miniz.h"
+
+static const char *TAG = "disks-web";
+
+#define PIECE_MAX (4 * 1024 * 1024)
+#define STALE_US (60 * 1000000LL)	/* an upload with no piece for this long has been left */
+
+/* ---------------------------------------------------------------- replies */
+
+typedef struct {
+	char *p;
+	size_t len, cap;
+} buf_t;
+
+static void put(buf_t *b, const char *fmt, ...)
+{
+	va_list ap;
+	for (;;) {
+		va_start(ap, fmt);
+		int n = vsnprintf(b->p ? b->p + b->len : NULL, b->p ? b->cap - b->len : 0, fmt, ap);
+		va_end(ap);
+		if (n < 0) return;
+		if (b->p && b->len + n < b->cap) {
+			b->len += n;
+			return;
+		}
+		size_t cap = (b->cap + n + 256) * 2;
+		char *p = heap_caps_realloc(b->p, cap, MALLOC_CAP_SPIRAM);
+		if (!p) return;
+		b->p = p, b->cap = cap;
+	}
+}
+
+static void put_str(buf_t *b, const char *s)
+{
+	put(b, "\"");
+	for (; *s; s++) {
+		unsigned char c = (unsigned char)*s;
+		if (c == '"' || c == '\\') put(b, "\\%c", c);
+		else if (c < 0x20) put(b, "\\u%04x", c);
+		else put(b, "%c", c);
+	}
+	put(b, "\"");
+}
+
+static esp_err_t send_json(httpd_req_t *req, buf_t *b)
+{
+	httpd_resp_set_type(req, "application/json");
+	httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+	esp_err_t err = httpd_resp_send(req, b->p ? b->p : "{}", b->p ? b->len : 2);
+	free(b->p);
+	return err;
+}
+
+static esp_err_t reply(httpd_req_t *req, const char *error, const char *file)
+{
+	buf_t b = {0};
+	if (error && error[0]) {
+		put(&b, "{\"error\":");
+		put_str(&b, error);
+		put(&b, "}");
+	} else {
+		put(&b, "{\"ok\":true");
+		if (file) {
+			put(&b, ",\"file\":");
+			put_str(&b, file);
+		}
+		put(&b, "}");
+	}
+	return send_json(req, &b);
+}
+
+/* %XX and + in a query value or header */
+static void url_decode(char *s)
+{
+	char *o = s;
+	for (; *s; s++) {
+		if (*s == '%' && s[1] && s[2]) {
+			char hex[3] = {s[1], s[2], 0};
+			*o++ = (char)strtol(hex, NULL, 16);
+			s += 2;
+		} else {
+			*o++ = *s == '+' ? ' ' : *s;
+		}
+	}
+	*o = 0;
+}
+
+static uint64_t header_u64(httpd_req_t *req, const char *name)
+{
+	char v[24] = "";
+	httpd_req_get_hdr_value_str(req, name, v, sizeof(v));
+	return strtoull(v, NULL, 10);
+}
+
+static bool header_on(httpd_req_t *req, const char *name)
+{
+	char v[4] = "";
+	httpd_req_get_hdr_value_str(req, name, v, sizeof(v));
+	return v[0] == '1';
+}
+
+/* ---------------------------------------------------------------- the list */
+
+static int64_t last_piece_at;
+
+/* An upload whose page went away (closed, phone locked) never sends its
+ * last piece: after a minute, let the next one start */
+static void forget_stale_upload(void)
+{
+	if (disk_job.state == JOB_RUNNING && disk_job.kind == JOB_UPLOAD && esp_timer_get_time() - last_piece_at > STALE_US) {
+		disks_in_abort();
+		disks_job_finish(false, "The upload stopped. Try again, and keep the page open until it's done.");
+	}
+}
+
+static esp_err_t on_list(httpd_req_t *req)
+{
+	forget_stale_upload();
+	disk_info_t *d = heap_caps_malloc(DISKS_MAX * sizeof(disk_info_t), MALLOC_CAP_SPIRAM);
+	int n = d ? disks_list(d, DISKS_MAX) : 0;
+	buf_t b = {0};
+	bool ours = false;
+	put(&b, "{\"free\":%llu,\"mac\":%s,\"disks\":[", (unsigned long long)board_card_free_mb() * 1024 * 1024,
+	    mac_running() ? "true" : "false");
+	for (int i = 0; i < n; i++) {
+		ours |= d[i].ours;
+		put(&b, "%s{\"file\":", i ? "," : "");
+		put_str(&b, d[i].file);
+		put(&b, ",\"name\":");
+		put_str(&b, d[i].name);
+		put(&b, ",\"size\":%llu,\"boots\":%s,\"ours\":%s,\"startup\":%s}", (unsigned long long)d[i].size,
+		    d[i].boots ? "true" : "false", d[i].ours ? "true" : "false", d[i].startup ? "true" : "false");
+	}
+	free(d);
+	static const char *const states[] = {"idle", "running", "done", "failed"};
+	uint64_t done = disk_job.done, total = disk_job.total;
+	if (disk_job.kind == JOB_OURS) {	/* downloads.c keeps a percentage */
+		done = disk_progress > 0 ? (uint64_t)disk_progress : 0;
+		total = 100;
+	}
+	put(&b, "],\"ours\":%s,\"job\":{\"id\":%lu,\"state\":\"%s\",\"kind\":\"%c\",\"done\":%llu,\"total\":%llu,\"name\":",
+	    ours ? "true" : "false", (unsigned long)disk_job.id, states[disk_job.state], disk_job.kind ? disk_job.kind : '-',
+	    (unsigned long long)done, (unsigned long long)total);
+	put_str(&b, disk_job.name);
+	put(&b, ",\"file\":");
+	put_str(&b, disk_job.file);
+	put(&b, ",\"why\":");
+	put_str(&b, disk_job.why);
+	put(&b, "}}");
+	return send_json(req, &b);
+}
+
+/* ---------------------------------------------------------------- uploads */
+
+static QueueHandle_t upload_q;
+static uint64_t upload_expect;
+static uint32_t upload_id;
+
+/* One piece of an upload, in the upload task */
+static void upload_piece(httpd_req_t *req)
+{
+	char why[160] = "";
+	uint64_t offset = header_u64(req, "X-Disk-Offset");
+	bool last = header_on(req, "X-Disk-Last");
+	if (offset == 0) {
+		char name[96] = "";
+		httpd_req_get_hdr_value_str(req, "X-Disk-Name", name, sizeof(name));
+		url_decode(name);
+		uint64_t size = header_u64(req, "X-Disk-Size");
+		forget_stale_upload();
+		if (!disks_job_claim(JOB_UPLOAD, name[0] ? name : "Disk", size)) {
+			reply(req, "Another disk is still coming in. Try again when it's done.", NULL);
+			return;
+		}
+		upload_id = disk_job.id;
+		upload_expect = 0;
+		last_piece_at = esp_timer_get_time();
+		if (!disks_in_begin(name, size, header_on(req, "X-Disk-Deflate"), why, sizeof(why))) {
+			disks_job_finish(false, why);
+			reply(req, why, NULL);
+			return;
+		}
+		ESP_LOGI(TAG, "upload of %s (%llu KB) starting", name, (unsigned long long)(size / 1024));
+	} else if (disk_job.state != JOB_RUNNING || disk_job.id != upload_id || offset != upload_expect) {
+		reply(req, disk_job.state == JOB_FAILED && disk_job.id == upload_id ? disk_job.why : "The upload stopped part way. Try again.", NULL);
+		return;
+	}
+	if (req->content_len > PIECE_MAX) {
+		disks_in_abort();
+		disks_job_finish(false, "The upload went wrong. Try again.");
+		reply(req, disk_job.why, NULL);
+		return;
+	}
+	static uint8_t *buf;
+	if (!buf) buf = heap_caps_malloc(16384, MALLOC_CAP_SPIRAM);
+	bool ok = buf != NULL;
+	if (!ok) snprintf(why, sizeof(why), "The Mini ran out of memory.");
+	size_t got = 0;
+	int timeouts = 0;
+	while (ok && got < req->content_len) {
+		size_t want = req->content_len - got < 16384 ? req->content_len - got : 16384;
+		int n = httpd_req_recv(req, (char *)buf, want);
+		if (n == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 3) continue;
+		if (n <= 0) {
+			snprintf(why, sizeof(why), "The upload stopped part way. Try again.");
+			ok = false;
+			break;
+		}
+		got += (size_t)n;
+		ok = disks_in_feed(buf, (size_t)n, why, sizeof(why));
+	}
+	upload_expect += got;
+	last_piece_at = esp_timer_get_time();
+	disk_job.done = header_u64(req, "X-Disk-Done");
+	if (ok && last) ok = disks_in_end(why, sizeof(why));
+	if (!ok) {
+		disks_in_abort();
+		disks_job_finish(false, why);
+		reply(req, why, NULL);
+		return;
+	}
+	if (last) {
+		disk_job.done = disk_job.total;
+		disks_job_finish(true, NULL);
+		if (setup_state.active && disks_any_bootable()) setup_state.disk_ok = true;
+	}
+	reply(req, NULL, last ? disk_job.file : NULL);
+}
+
+static void upload_task(void *arg)
+{
+	httpd_req_t *req;
+	for (;;) {
+		xQueueReceive(upload_q, &req, portMAX_DELAY);
+		upload_piece(req);
+		httpd_req_async_handler_complete(req);
+	}
+}
+
+static esp_err_t on_upload(httpd_req_t *req)
+{
+	httpd_req_t *copy;
+	if (httpd_req_async_handler_begin(req, &copy) != ESP_OK) return reply(req, "The Mini is busy. Try again.", NULL);
+	if (xQueueSend(upload_q, &copy, 0) != pdTRUE) {
+		reply(copy, "The Mini is busy. Try again.", NULL);
+		httpd_req_async_handler_complete(copy);
+	}
+	return ESP_OK;
+}
+
+/* ---------------------------------------------------------------- links, and our disk */
+
+static esp_err_t on_link(httpd_req_t *req)
+{
+	char *body = web_read_body(req, 4096, NULL);
+	char url[600] = "", why[160] = "";
+	if (body) web_form_get(body, "url", url, sizeof(url));
+	free(body);
+	if (strncmp(url, "http://", 7) && strncmp(url, "https://", 8)) return reply(req, "That isn't a web address.", NULL);
+	forget_stale_upload();
+	if (!disks_fetch_url(url, why, sizeof(why))) return reply(req, why, NULL);
+	return reply(req, NULL, NULL);
+}
+
+static esp_err_t on_ours(httpd_req_t *req)
+{
+	char *body = web_read_body(req, 512, NULL);
+	free(body);
+	char why[160] = "";
+	forget_stale_upload();
+	if (!disks_fetch_ours(why, sizeof(why))) return reply(req, why, NULL);
+	return reply(req, NULL, NULL);
+}
+
+/* ---------------------------------------------------------------- restart, remove */
+
+static void restart_task(void *arg)
+{
+	char *file = arg;
+	vTaskDelay(pdMS_TO_TICKS(300));	/* the reply goes out first */
+	if (file) {
+		mac_pause();
+		disks_remove(file);
+		free(file);
+	}
+	board_controls_press(2);	/* saves and flushes, then restarts the board */
+	vTaskDelete(NULL);
+}
+
+static esp_err_t on_restart(httpd_req_t *req)
+{
+	char *body = web_read_body(req, 1024, NULL);
+	char file[96] = "";
+	if (body) web_form_get(body, "file", file, sizeof(file));
+	free(body);
+	if (disk_job.state == JOB_RUNNING) return reply(req, "Wait until the disk that's coming in is done.", NULL);
+	if (file[0]) {
+		disk_info_t *d = heap_caps_malloc(DISKS_MAX * sizeof(disk_info_t), MALLOC_CAP_SPIRAM);
+		int n = d ? disks_list(d, DISKS_MAX) : 0;
+		bool boots = false;
+		for (int i = 0; i < n; i++)
+			if (strcmp(d[i].file, file) == 0) boots = d[i].boots;
+		free(d);
+		if (!boots) return reply(req, "That disk can't start up the Mac.", NULL);
+		if (!disks_set_startup(file)) return reply(req, "The Mini couldn't save that.", NULL);
+	}
+	reply(req, NULL, NULL);
+	xTaskCreatePinnedToCore(restart_task, "restart", 4096, NULL, 5, NULL, 0);
+	return ESP_OK;
+}
+
+static esp_err_t on_remove(httpd_req_t *req)
+{
+	char *body = web_read_body(req, 1024, NULL);
+	char file[96] = "";
+	if (body) web_form_get(body, "file", file, sizeof(file));
+	free(body);
+	disk_info_t *d = heap_caps_malloc(DISKS_MAX * sizeof(disk_info_t), MALLOC_CAP_SPIRAM);
+	int n = d ? disks_list(d, DISKS_MAX) : 0, booting = 0;
+	bool found = false, boots = false;
+	for (int i = 0; i < n; i++) {
+		booting += d[i].boots;
+		if (strcmp(d[i].file, file) == 0) found = true, boots = d[i].boots;
+	}
+	free(d);
+	if (!found) return reply(req, "That disk isn't on the SD card.", NULL);
+	if (boots && booting == 1) return reply(req, "That's the only disk that can start up your Mac.", NULL);
+	if (disk_job.state == JOB_RUNNING) return reply(req, "Wait until the disk that's coming in is done.", NULL);
+	char *copy = strdup(file);
+	if (!copy) return reply(req, "The Mini ran out of memory.", NULL);
+	reply(req, NULL, NULL);
+	xTaskCreatePinnedToCore(restart_task, "remove", 4096, copy, 5, NULL, 0);
+	return ESP_OK;
+}
+
+/* ---------------------------------------------------------------- copies */
+
+static uint32_t crc_table[256];
+
+static uint32_t crc32_update(uint32_t crc, const uint8_t *p, size_t n)
+{
+	if (!crc_table[1]) {
+		for (uint32_t i = 0; i < 256; i++) {
+			uint32_t c = i;
+			for (int k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >> 1) : c >> 1;
+			crc_table[i] = c;
+		}
+	}
+	crc = ~crc;
+	while (n--) crc = crc_table[(crc ^ *p++) & 0xff] ^ (crc >> 8);
+	return ~crc;
+}
+
+/* The Mini's own screen while the copy goes out, on the panel and the web page */
+static void copy_screen(const char *name, int percent)
+{
+	static char text[160], status[120];
+	setup_screen_t s;
+	setup_screen_base(&s);
+	snprintf(text, sizeof(text), "Sending “%s” to your browser. The Mac carries on when it's done.", name);
+	snprintf(status, sizeof(status), "Sending “%s”…", name);
+	s.window = "Macintosh Mini";
+	s.icon = "disk";
+	s.title = "Copying a Disk";
+	s.text = text;
+	s.status = status;
+	s.install = percent;
+	s.from = name;
+	s.onto = "Copying to your browser";
+	s.no_buttons = true;
+	setup_screen_show(&s);
+	const uint16_t *pic = setup_screen_pixels();
+	if (pic) video_show_instead(pic);
+}
+
+static bool send_out(httpd_req_t *req, const uint8_t *p, size_t n)
+{
+	return !n || httpd_resp_send_chunk(req, (const char *)p, (ssize_t)n) == ESP_OK;
+}
+
+static void copy_task(void *arg)
+{
+	httpd_req_t *req = arg;
+	char path[300], why[160] = "";
+	snprintf(path, sizeof(path), "%s/%s", BOARD_CARD_DIR, disk_job.file);
+	bool ok = mac_pause();
+	if (!ok) snprintf(why, sizeof(why), "Your Mac didn't pause, so the copy didn't start. Try again.");
+	extern volatile bool video_hold;
+	if (ok && mac_running()) {
+		video_hold = true;	/* the panel is the setup screen's until the copy's done */
+		vTaskDelay(pdMS_TO_TICKS(50));
+		copy_screen(disk_job.name, 0);
+	}
+	FILE *f = ok ? fopen(path, "rb") : NULL;
+	if (ok && !f) {
+		snprintf(why, sizeof(why), "The Mini couldn't read that disk.");
+		ok = false;
+	}
+	tdefl_compressor *comp = ok ? heap_caps_malloc(sizeof(tdefl_compressor), MALLOC_CAP_SPIRAM) : NULL;
+	size_t in_size = 32 * 1024, out_size = 64 * 1024;
+	uint8_t *inb = ok ? heap_caps_aligned_alloc(64, in_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) : NULL;
+	if (ok && !inb) inb = heap_caps_malloc(in_size, MALLOC_CAP_SPIRAM);
+	uint8_t *outb = ok ? heap_caps_malloc(out_size, MALLOC_CAP_SPIRAM) : NULL;
+	if (ok && (!inb || !outb)) {
+		snprintf(why, sizeof(why), "The Mini ran out of memory.");
+		ok = false;
+	}
+	if (!ok) {
+		httpd_resp_set_status(req, "503 Service Unavailable");
+		httpd_resp_set_type(req, "text/plain");
+		httpd_resp_sendstr(req, why);
+	} else {
+		/* Compressed on the way when there's memory for it: a disk's empty
+		 * space goes in no time. The browser saves the plain disk. */
+		char disp[300];
+		snprintf(disp, sizeof(disp), "attachment; filename=\"%s\"", disk_job.file);
+		httpd_resp_set_type(req, "application/octet-stream");
+		httpd_resp_set_hdr(req, "Content-Disposition", disp);
+		httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+		char len[24];
+		if (comp) {
+			httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+			tdefl_init(comp, NULL, NULL, TDEFL_GREEDY_PARSING_FLAG | 1);
+			static const uint8_t gz[10] = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3};
+			ok = send_out(req, gz, sizeof(gz));
+		} else {
+			snprintf(len, sizeof(len), "%llu", (unsigned long long)disk_job.total);
+			httpd_resp_set_hdr(req, "Content-Length", len);
+		}
+		uint32_t crc = 0;
+		int64_t shown_at = esp_timer_get_time();
+		setvbuf(f, NULL, _IONBF, 0);
+		bool at_end = false;
+		while (ok && !at_end) {
+			size_t n = fread(inb, 1, in_size, f);
+			at_end = n < in_size;
+			if (n) disk_job.done += n;
+			if (!comp) {
+				ok = send_out(req, inb, n);
+			} else {
+				crc = crc32_update(crc, inb, n);
+				const uint8_t *src = inb;
+				size_t left = n;
+				for (;;) {
+					size_t in_len = left, out_len = out_size;
+					tdefl_status st = tdefl_compress(comp, src, &in_len, outb, &out_len, at_end ? TDEFL_FINISH : TDEFL_NO_FLUSH);
+					src += in_len, left -= in_len;
+					if (st < 0) {
+						ok = false;
+						break;
+					}
+					if (out_len && !(ok = send_out(req, outb, out_len))) break;
+					if (st == TDEFL_STATUS_DONE || (!left && !at_end && out_len < out_size)) break;
+				}
+			}
+			if (ok && esp_timer_get_time() - shown_at > 1000000 && mac_running()) {
+				copy_screen(disk_job.name, (int)(disk_job.done * 100 / (disk_job.total ? disk_job.total : 1)));
+				shown_at = esp_timer_get_time();
+			}
+		}
+		if (ok && ferror(f)) ok = false;
+		if (ok && comp) {
+			uint8_t tail[8];
+			uint32_t isize = (uint32_t)disk_job.done;
+			for (int i = 0; i < 4; i++) tail[i] = (uint8_t)(crc >> (8 * i)), tail[4 + i] = (uint8_t)(isize >> (8 * i));
+			ok = send_out(req, tail, sizeof(tail));
+		}
+		if (ok) ok = httpd_resp_send_chunk(req, NULL, 0) == ESP_OK;
+		if (!ok) snprintf(why, sizeof(why), "The copy stopped part way. Try again.");
+		ESP_LOGI(TAG, "copy of %s %s (%llu KB)", disk_job.file, ok ? "sent" : "stopped",
+		         (unsigned long long)(disk_job.done / 1024));
+	}
+	if (f) fclose(f);
+	free(comp);
+	heap_caps_free(inb);
+	free(outb);
+	if (mac_running()) {
+		video_show_instead(NULL);
+		setup_screen_done();
+	}
+	mac_resume();
+	disks_job_finish(ok, why);
+	httpd_req_async_handler_complete(req);
+	vTaskDelete(NULL);
+}
+
+static esp_err_t on_copy(httpd_req_t *req)
+{
+	char q[200] = "", file[96] = "";
+	if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) httpd_query_key_value(q, "file", file, sizeof(file));
+	url_decode(file);
+	if (!disks_valid_file(file)) {
+		httpd_resp_set_status(req, "404 Not Found");
+		return httpd_resp_sendstr(req, "That disk isn't on the SD card.");
+	}
+	disk_info_t *d = heap_caps_malloc(DISKS_MAX * sizeof(disk_info_t), MALLOC_CAP_SPIRAM);
+	int n = d ? disks_list(d, DISKS_MAX) : 0;
+	char name[64];
+	uint64_t size = 0;
+	strlcpy(name, file, sizeof(name));
+	for (int i = 0; i < n; i++)
+		if (strcmp(d[i].file, file) == 0) strlcpy(name, d[i].name, sizeof(name)), size = d[i].size;
+	free(d);
+	forget_stale_upload();
+	if (!disks_job_claim(JOB_COPY, name, size)) {
+		httpd_resp_set_status(req, "409 Conflict");
+		return httpd_resp_sendstr(req, "Another disk is coming in or going out. Try again when it's done.");
+	}
+	strlcpy(disk_job.file, file, sizeof(disk_job.file));
+	httpd_req_t *copy;
+	if (httpd_req_async_handler_begin(req, &copy) != ESP_OK ||
+	    xTaskCreatePinnedToCoreWithCaps(copy_task, "disk copy", 8192, copy, 4, NULL, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
+		disks_job_finish(false, "The Mini ran out of memory.");
+		httpd_resp_set_status(req, "503 Service Unavailable");
+		return httpd_resp_sendstr(req, "The Mini ran out of memory.");
+	}
+	return ESP_OK;
+}
+
+/* ---------------------------------------------------------------- */
+
+void disks_web_register(httpd_handle_t server)
+{
+	upload_q = xQueueCreate(2, sizeof(httpd_req_t *));
+	if (!upload_q || xTaskCreatePinnedToCore(upload_task, "disk upload", 8192, NULL, 4, NULL, 0) != pdPASS)
+		ESP_LOGE(TAG, "no memory for uploads");
+	const httpd_uri_t uris[] = {
+		{.uri = "/disks.json", .method = HTTP_GET, .handler = on_list},
+		{.uri = "/disks/copy", .method = HTTP_GET, .handler = on_copy},
+		{.uri = "/disks/upload", .method = HTTP_POST, .handler = on_upload},
+		{.uri = "/disks/link", .method = HTTP_POST, .handler = on_link},
+		{.uri = "/disks/ours", .method = HTTP_POST, .handler = on_ours},
+		{.uri = "/disks/restart", .method = HTTP_POST, .handler = on_restart},
+		{.uri = "/disks/remove", .method = HTTP_POST, .handler = on_remove},
+	};
+	for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) httpd_register_uri_handler(server, &uris[i]);
+}

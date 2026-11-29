@@ -67,13 +67,20 @@
     for (i = 0; i < n; i++) {
       var y0 = runs[i][0], c = runs[i][1];
       top = Math.min(top, y0); bottom = Math.max(bottom, y0 + c - 1);
-      for (y = y0; y < y0 + c; y++, o += rb) row(d, o, bits, y * W * 4);
+      for (y = y0; y < y0 + c; y++, o += rb) row(d, o, flags & 2 ? 565 : bits, y * W * 4);
     }
     if (bottom >= top) cx.putImageData(img, 0, 0, 0, top, W, bottom - top + 1);
   }
 
   function row(d, o, bits, p) {
     var px = img.data, x, c, k;
+    if (bits === 565) {	// the Mini's own picture: little-endian RRRRRGGGGGGBBBBB
+      for (x = 0; x < W; x++, o += 2, p += 4) {
+        c = d[o] | d[o + 1] << 8;
+        px[p] = (c >> 11) * 8.23; px[p + 1] = (c >> 5 & 63) * 4.05; px[p + 2] = (c & 31) * 8.23; px[p + 3] = 255;
+      }
+      return;
+    }
     if (bits === 16) {	// big-endian 0RRRRRGGGGGBBBBB
       for (x = 0; x < W; x++, o += 2, p += 4) {
         c = d[o] << 8 | d[o + 1];

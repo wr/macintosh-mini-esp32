@@ -36,7 +36,7 @@ volatile int disk_progress = -1;
 /* ---------------------------------------------------------------- HTTP */
 
 /* Open a GET, following redirects. Returns the client, or NULL with why[] set. */
-static esp_http_client_handle_t open_url(const char *url, int64_t *length, char *why, size_t why_size)
+esp_http_client_handle_t download_open(const char *url, int64_t *length, char *why, size_t why_size)
 {
 	esp_http_client_config_t cfg = {
 		.url = url,
@@ -80,7 +80,7 @@ static esp_http_client_handle_t open_url(const char *url, int64_t *length, char 
 bool download_to_memory(const char *url, size_t max, uint8_t **out, size_t *len, char *why, size_t why_size)
 {
 	int64_t length = 0;
-	esp_http_client_handle_t c = open_url(url, &length, why, why_size);
+	esp_http_client_handle_t c = download_open(url, &length, why, why_size);
 	if (!c) return false;
 	size_t cap = length > 0 ? (size_t)length : (max < 1024 * 1024 ? max : 1024 * 1024);
 	if (cap > max) {
@@ -120,7 +120,7 @@ bool download_to_memory(const char *url, size_t max, uint8_t **out, size_t *len,
 bool download_to_file(const char *url, const char *path, char *why, size_t why_size)
 {
 	int64_t length = 0;
-	esp_http_client_handle_t c = open_url(url, &length, why, why_size);
+	esp_http_client_handle_t c = download_open(url, &length, why, why_size);
 	if (!c) return false;
 	char part[160];
 	snprintf(part, sizeof(part), "%s.part", path);
@@ -156,7 +156,7 @@ static uint16_t le16(const uint8_t *p) { return p[0] | p[1] << 8; }
 /* Write one block at `*written`. Now and then a card takes longer than the
  * driver waits and the write fails; the open file is then unusable, so reopen
  * it and write the block again, up to three times. */
-static bool write_block(FILE **f, const char *path, const uint8_t *buf, size_t n, uint64_t *written)
+bool download_write_block(FILE **f, const char *path, const uint8_t *buf, size_t n, uint64_t *written)
 {
 	for (int tries = 0; tries < 4; tries++) {
 		if (*f && fwrite(buf, 1, n, *f) == n) {
@@ -196,7 +196,7 @@ bool download_disk_to(const char *final, char *why, size_t why_size)
 		return false;
 	}
 	int64_t length = 0;
-	esp_http_client_handle_t c = open_url(DISK_URL, &length, why, why_size);
+	esp_http_client_handle_t c = download_open(DISK_URL, &length, why, why_size);
 	if (!c) return false;
 
 	FILE *f = fopen(part, "wb");
@@ -280,7 +280,7 @@ bool download_disk_to(const char *final, char *why, size_t why_size)
 				memcpy(wbuf + wfill, dict + dict_ofs + copied, take);
 				wfill += take, copied += take;
 				if (wfill == wbuf_size) {
-					if (!write_block(&f, final_part_for_retry, wbuf, wfill, &written)) {
+					if (!download_write_block(&f, final_part_for_retry, wbuf, wfill, &written)) {
 						ok = false;
 						SAY("The Mini couldn't write to its card. Is it full?");
 					}
@@ -295,7 +295,7 @@ bool download_disk_to(const char *final, char *why, size_t why_size)
 		}
 	}
 	esp_http_client_cleanup(c);
-	if (ok && wfill && !write_block(&f, final_part_for_retry, wbuf, wfill, &written)) { ok = false; SAY("The Mini couldn't write to its card. Is it full?"); }
+	if (ok && wfill && !download_write_block(&f, final_part_for_retry, wbuf, wfill, &written)) { ok = false; SAY("The Mini couldn't write to its card. Is it full?"); }
 	heap_caps_free(wbuf);
 	if (f && fclose(f) != 0 && ok) { ok = false; SAY("The Mini couldn't write to its card."); }
 	uint8_t digest[32];

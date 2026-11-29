@@ -5,8 +5,9 @@
 #desk.stack{flex-direction:column;align-items:center}
 #desk .win{margin:0;max-width:none}
 #mac{flex:none}
-#set{flex:none;width:320px}
-#desk.stack #set{width:100%;max-width:460px}
+#right{display:flex;flex-direction:column;gap:16px;flex:none;width:320px}
+#desk.stack #right{width:100%;max-width:460px}
+#right .win{width:100%}
 .bezel{width:max-content;max-width:100%;margin:0 auto;background:linear-gradient(#e9e7e2,#d9d6cf);border-radius:18px;padding:22px 22px 12px;
   box-shadow:inset 0 1px 0 #fff,0 0 0 1px #8c8a85,3px 4px 0 rgba(0,0,0,.35)}
 .chin{display:flex;align-items:center;justify-content:space-between;padding-top:10px;font-size:13px;line-height:1;color:#4a4945}
@@ -31,9 +32,18 @@
 .tools button[hidden],#kb{display:none}
 .coarse #kb{display:inline-block}
 #kbin,#clipin{position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0;border:0;padding:0;min-height:0;resize:none}
-#ask{border:2px solid #000;box-shadow:3px 3px 0 #000;border-radius:0;padding:20px;max-width:360px;font:inherit;color:#000}
-#ask::backdrop{background:rgba(0,0,0,.3)}
-#ask p{margin:0}
-#ask .acts{display:flex;gap:16px;justify-content:flex-end;margin-top:20px}
-#ask button{width:auto;margin:0;padding:0 18px;min-height:38px}
-#ask #no{box-shadow:none;border-radius:8px}
+#ask,.ask{border:2px solid #000;box-shadow:3px 3px 0 #000;border-radius:0;padding:20px;max-width:360px;font:inherit;color:#000;background:#fff}
+#ask::backdrop,.ask::backdrop{background:rgba(0,0,0,.3)}
+#ask p,.ask p{margin:0}
+#ask .acts,.ask .acts{display:flex;gap:16px;justify-content:flex-end;margin-top:20px}
+#ask button,.ask button{width:auto;margin:0;padding:0 18px;min-height:38px}
+#ask #no,.ask .no{box-shadow:none;border-radius:8px}
+/* The Disks window (web_disks.js) */
+.disk{display:flex;gap:12px;padding:12px 0;border-top:1px solid #000}
+.disk:first-child{border-top:0;padding-top:0}
+.dico{flex:none;margin-top:7px}
+.disk .n{font-weight:600;overflow-wrap:anywhere}
+.disk .d{font-size:14px;color:#333;overflow-wrap:anywhere}
+.disk .acts{font-size:14px;margin-top:6px;display:flex;flex-wrap:wrap;gap:4px 14px}
+.starts{font-size:14px;margin-top:6px;font-weight:600}
+.free{font-size:14px;color:#333;margin:12px 0 0;padding-top:12px;border-top:1px solid #000}

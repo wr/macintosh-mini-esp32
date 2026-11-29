@@ -372,6 +372,7 @@ static const setup_img_t *step_icon(const char *name)
 	if (strcmp(name, "cd") == 0) return &icon_cd;
 	if (strcmp(name, "card") == 0) return &icon_card;
 	if (strcmp(name, "sound") == 0) return &icon_sound;
+	if (strcmp(name, "disk") == 0) return &icon_disk;
 	return &icon_wifi;
 }
 
@@ -383,7 +384,7 @@ static void render(const setup_screen_t *s)
 	desktop_icon(&icon_trash, 576, 410, "Trash");
 
 	int b[4];
-	window(WIN_X, WIN_Y, WIN_W, WIN_H, "Macintosh Mini Setup", b);
+	window(WIN_X, WIN_Y, WIN_W, WIN_H, s->window ? s->window : "Macintosh Mini Setup", b);
 	int cx0 = b[0], cy0 = b[1], cx1 = b[2], cy1 = b[3];
 
 	/* header: the step's icon and name, the help button, a rule */
@@ -416,20 +417,21 @@ static void render(const setup_screen_t *s)
 		/* the installer's progress, laid out inside the window */
 		int x0 = cx0 + 14, x1 = cx1 - 14;
 		draw_text(&setup_charcoal, x0, cy0 + 112, "Reading from:", BLACK);
-		blit(&icon_ia, x0 + 20, cy0 + 124);
-		draw_text(&setup_geneva12, x0 + 62, cy0 + 145, "Internet Archive", BLACK);
-		draw_text(&setup_charcoal, x0, cy0 + 186, "Installing onto the disk “SD Card”", BLACK);
+		blit(s->from ? &icon_disk : &icon_ia, x0 + 20, cy0 + 124);
+		draw_text(&setup_geneva12, x0 + 62, cy0 + 145, s->from ? s->from : "Internet Archive", BLACK);
+		draw_text(&setup_charcoal, x0, cy0 + 186, s->onto ? s->onto : "Installing onto the disk “SD Card”", BLACK);
 		fill(x0, cy0 + 198, x1 - x0, 1, LV(4)), fill(x0, cy0 + 199, x1 - x0, 1, WHITE);
 		if (s->status) draw_text(&setup_geneva12, x0, cy0 + 222, s->status, BLACK);
 		progress(x0, cy0 + 230, x1 - x0, 14, s->install);
 	}
 
 	if (s->download != SETUP_NONE) {
-		draw_text(&setup_geneva9, cx0 + 14, cy1 - 26, "Downloading Mac OS 8.1…", BLACK);
+		draw_text(&setup_geneva9, cx0 + 14, cy1 - 26, s->download_label ? s->download_label : "Downloading Mac OS 8.1…", BLACK);
 		progress(cx0 + 14, cy1 - 20, 200, 12, s->download);
 	}
 
 	/* Go Back and Continue, dimmed: the phone does the work */
+	if (s->no_buttons) return;
 	int right = cx1 - 14, y = cy1 - 34;
 	int wc = button_w("Continue"), wg = button_w("Go Back");
 	button(right - wc - 7, y, "Continue", true, false);
@@ -450,6 +452,8 @@ void setup_screen_show(const setup_screen_t *s)
 	}
 	board_lcd_flush(0, BOARD_PANEL_H);
 }
+
+const uint16_t *setup_screen_pixels(void) { return canvas; }
 
 void setup_screen_done(void)
 {
