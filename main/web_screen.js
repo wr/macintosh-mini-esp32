@@ -10,6 +10,7 @@
   var cx = cv.getContext("2d");
   var W = 640, H = 480, img = cx.createImageData(W, H), pal = new Uint8Array(768);
   var ws = null, using = false, cmdOn = false, ctl = false, leaving = false, queue = Promise.resolve();
+  var ownScreen = false;
   // Using the Mac carries over a reload of this tab (saving the settings reloads it)
   var wanted = false;
   try { wanted = sessionStorage.getItem("using") === "1"; } catch (e) {}
@@ -61,6 +62,9 @@
       W = w; H = h; cv.width = W; cv.height = H; img = cx.createImageData(W, H); fit();
     }
     if (flags & 1) { pal.set(d.subarray(o, o + 768)); o += 768; }
+    // The Mini's own screen (the Mac is paused for a disk copy): nothing to click
+    var own = !!(flags & 2);
+    if (own !== ownScreen) { ownScreen = own; if (own) show(""); else if (!using) show(WATCH); }
     var runs = [];
     for (i = 0; i < n; i++, o += 4) runs.push([v.getUint16(o, true), v.getUint16(o + 2, true)]);
     var top = H, bottom = -1;
@@ -111,7 +115,7 @@
       if (s === "taken") want(false);
       cmdUp();
       mods = { 225: false, 226: false, 224: false };
-      show(s === "taken" ? TAKEN : WATCH);
+      show(ownScreen ? "" : s === "taken" ? TAKEN : WATCH);
     }
   }
 

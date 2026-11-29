@@ -31,8 +31,10 @@
 #include "setup_screen.h"
 #include "web_screen.h"
 
+#include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -43,7 +45,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
-#include "miniz.h"
 
 static const char *TAG = "disks-web";
 
@@ -426,6 +427,121 @@ static esp_err_t on_remove(httpd_req_t *req)
 
 /* ---------------------------------------------------------------- copies */
 
+/* A copy goes out as gzip, packed the quick way: data as it is (stored
+ * blocks), and runs of zeros, a disk's empty space, as copies of a zero
+ * (a fixed-Huffman block, about 6.5 KB for each MB). Compressing the data
+ * itself ran at about 1 MB/s here, slower than Wi-Fi; this keeps up with the card. */
+typedef struct {
+	uint8_t *out;
+	size_t len, cap;
+	uint32_t bits;
+	int nbits;
+	uint64_t zeros;	/* a run of zero bytes not yet written */
+} zpack_t;
+
+static void zp_bits(zpack_t *z, uint32_t v, int n)	/* n bits of v, first bit first (deflate's order) */
+{
+	z->bits |= v << z->nbits;
+	z->nbits += n;
+	while (z->nbits >= 8) {
+		z->out[z->len++] = (uint8_t)z->bits;
+		z->bits >>= 8;
+		z->nbits -= 8;
+	}
+}
+
+static void zp_code(zpack_t *z, uint32_t code, int n)	/* a Huffman code: its first bit is its top bit */
+{
+	uint32_t r = 0;
+	for (int i = 0; i < n; i++) r |= ((code >> i) & 1) << (n - 1 - i);
+	zp_bits(z, r, n);
+}
+
+static void zp_align(zpack_t *z)
+{
+	if (z->nbits) zp_bits(z, 0, 8 - z->nbits);
+}
+
+/* Fixed Huffman: literal/length symbol s */
+static void zp_sym(zpack_t *z, int s)
+{
+	if (s < 144) zp_code(z, 0x30 + s, 8);
+	else if (s < 256) zp_code(z, 0x190 + s - 144, 9);
+	else if (s < 280) zp_code(z, s - 256, 7);
+	else zp_code(z, 0xc0 + s - 280, 8);
+}
+
+/* A match of length len (3..258) at distance 1 */
+static void zp_match(zpack_t *z, int len)
+{
+	static const uint16_t base[29] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
+	static const uint8_t extra[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
+	int i = 28;
+	while (base[i] > len) i--;
+	zp_sym(z, 257 + i);
+	if (extra[i]) zp_bits(z, (uint32_t)(len - base[i]), extra[i]);
+	zp_code(z, 0, 5);	/* distance code 0: distance 1 */
+}
+
+/* The zeros so far, as one fixed-Huffman block: a zero, then copies of it. Room: run / 258 * 2 bytes and a little. */
+static void zp_flush_zeros(zpack_t *z)
+{
+	uint64_t n = z->zeros;
+	if (!n) return;
+	z->zeros = 0;
+	zp_bits(z, 0, 1);	/* not the last block */
+	zp_bits(z, 1, 2);	/* fixed Huffman */
+	zp_sym(z, 0);
+	n--;
+	while (n >= 3) {
+		uint64_t take = n > 258 ? 258 : n;
+		if (n - take == 1 || n - take == 2) take -= 3;	/* leave the next match its 3 */
+		zp_match(z, (int)take);
+		n -= take;
+	}
+	while (n--) zp_sym(z, 0);
+	zp_sym(z, 256);	/* end of block */
+}
+
+/* Data, as stored blocks */
+static void zp_stored(zpack_t *z, const uint8_t *p, size_t n, bool last)
+{
+	do {
+		size_t take = n > 65535 ? 65535 : n;
+		zp_bits(z, last && take == n ? 1 : 0, 1);
+		zp_bits(z, 0, 2);
+		zp_align(z);
+		z->out[z->len++] = (uint8_t)take, z->out[z->len++] = (uint8_t)(take >> 8);
+		z->out[z->len++] = (uint8_t)~take, z->out[z->len++] = (uint8_t)(~take >> 8);
+		memcpy(z->out + z->len, p, take);
+		z->len += take, p += take, n -= take;
+	} while (n);
+}
+
+static bool all_zero(const uint8_t *p, size_t n)
+{
+	const uint32_t *w = (const uint32_t *)p;
+	for (size_t i = 0; i < n / 4; i++)
+		if (w[i]) return false;
+	for (size_t i = n & ~(size_t)3; i < n; i++)
+		if (p[i]) return false;
+	return true;
+}
+
+/* One block of the disk; z->out must have room for n + 64 bytes. Runs of
+ * zeros are kept back until something else comes (or the end). */
+static void zp_block(zpack_t *z, const uint8_t *p, size_t n, bool last)
+{
+	if (n && all_zero(p, n)) {
+		z->zeros += n;
+		n = 0;
+		if (z->zeros >= (1 << 20)) zp_flush_zeros(z);	/* about 6.5 KB out for each MB */
+	}
+	if (n || last) zp_flush_zeros(z);
+	if (n || last) zp_stored(z, p, n, last);
+	if (last) zp_align(z);
+}
+
 static uint32_t crc_table[256];
 
 static uint32_t crc32_update(uint32_t crc, const uint8_t *p, size_t n)
@@ -482,13 +598,13 @@ static void copy_task(void *arg)
 		vTaskDelay(pdMS_TO_TICKS(50));
 		copy_screen(disk_job.name, 0);
 	}
-	FILE *f = ok ? fopen(path, "rb") : NULL;
-	if (ok && !f) {
+	/* read() straight into the buffer: an unbuffered FILE reads a byte at a time here */
+	int f = ok ? open(path, O_RDONLY) : -1;
+	if (ok && f < 0) {
 		snprintf(why, sizeof(why), "The Mini couldn't read that disk.");
 		ok = false;
 	}
-	tdefl_compressor *comp = ok ? heap_caps_malloc(sizeof(tdefl_compressor), MALLOC_CAP_SPIRAM) : NULL;
-	size_t in_size = 32 * 1024, out_size = 64 * 1024;
+	size_t in_size = 32 * 1024, out_size = in_size + 8192;	/* a block, and a run of zeros before it */
 	uint8_t *inb = ok ? heap_caps_aligned_alloc(64, in_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) : NULL;
 	if (ok && !inb) inb = heap_caps_malloc(in_size, MALLOC_CAP_SPIRAM);
 	uint8_t *outb = ok ? heap_caps_malloc(out_size, MALLOC_CAP_SPIRAM) : NULL;
@@ -501,56 +617,38 @@ static void copy_task(void *arg)
 		httpd_resp_set_type(req, "text/plain");
 		httpd_resp_sendstr(req, why);
 	} else {
-		/* Compressed on the way when there's memory for it: a disk's empty
-		 * space goes in no time. The browser saves the plain disk. */
+		/* The browser unpacks it and saves the plain disk */
 		char disp[300];
 		snprintf(disp, sizeof(disp), "attachment; filename=\"%s\"", disk_job.file);
 		httpd_resp_set_type(req, "application/octet-stream");
 		httpd_resp_set_hdr(req, "Content-Disposition", disp);
 		httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-		char len[24];
-		if (comp) {
-			httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-			tdefl_init(comp, NULL, NULL, TDEFL_GREEDY_PARSING_FLAG | 1);
-			static const uint8_t gz[10] = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3};
-			ok = send_out(req, gz, sizeof(gz));
-		} else {
-			snprintf(len, sizeof(len), "%llu", (unsigned long long)disk_job.total);
-			httpd_resp_set_hdr(req, "Content-Length", len);
-		}
+		httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+		static const uint8_t gz[10] = {0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3};
+		ok = send_out(req, gz, sizeof(gz));
+		zpack_t z = {.out = outb, .cap = out_size};
 		uint32_t crc = 0;
-		int64_t shown_at = esp_timer_get_time();
-		setvbuf(f, NULL, _IONBF, 0);
+		int64_t started = esp_timer_get_time(), shown_at = started;
 		bool at_end = false;
 		while (ok && !at_end) {
-			size_t n = fread(inb, 1, in_size, f);
-			at_end = n < in_size;
-			if (n) disk_job.done += n;
-			if (!comp) {
-				ok = send_out(req, inb, n);
-			} else {
-				crc = crc32_update(crc, inb, n);
-				const uint8_t *src = inb;
-				size_t left = n;
-				for (;;) {
-					size_t in_len = left, out_len = out_size;
-					tdefl_status st = tdefl_compress(comp, src, &in_len, outb, &out_len, at_end ? TDEFL_FINISH : TDEFL_NO_FLUSH);
-					src += in_len, left -= in_len;
-					if (st < 0) {
-						ok = false;
-						break;
-					}
-					if (out_len && !(ok = send_out(req, outb, out_len))) break;
-					if (st == TDEFL_STATUS_DONE || (!left && !at_end && out_len < out_size)) break;
-				}
+			ssize_t got = read(f, inb, in_size);
+			if (got < 0) {
+				ok = false;
+				break;
 			}
+			size_t n = (size_t)got;
+			at_end = n < in_size;
+			disk_job.done += n;
+			crc = crc32_update(crc, inb, n);
+			z.len = 0;
+			zp_block(&z, inb, n, at_end);
+			ok = send_out(req, z.out, z.len);
 			if (ok && esp_timer_get_time() - shown_at > 1000000 && mac_running()) {
 				copy_screen(disk_job.name, (int)(disk_job.done * 100 / (disk_job.total ? disk_job.total : 1)));
 				shown_at = esp_timer_get_time();
 			}
 		}
-		if (ok && ferror(f)) ok = false;
-		if (ok && comp) {
+		if (ok) {
 			uint8_t tail[8];
 			uint32_t isize = (uint32_t)disk_job.done;
 			for (int i = 0; i < 4; i++) tail[i] = (uint8_t)(crc >> (8 * i)), tail[4 + i] = (uint8_t)(isize >> (8 * i));
@@ -562,11 +660,10 @@ static void copy_task(void *arg)
 			/* Close it unfinished, so the browser marks the download failed rather than waiting */
 			httpd_sess_trigger_close(req->handle, httpd_req_to_sockfd(req));
 		}
-		ESP_LOGI(TAG, "copy of %s %s (%llu KB)", disk_job.file, ok ? "sent" : "stopped",
-		         (unsigned long long)(disk_job.done / 1024));
+		ESP_LOGI(TAG, "copy of %s %s (%llu KB in %lld s)", disk_job.file, ok ? "sent" : "stopped",
+		         (unsigned long long)(disk_job.done / 1024), (esp_timer_get_time() - started) / 1000000);
 	}
-	if (f) fclose(f);
-	free(comp);
+	if (f >= 0) close(f);
 	heap_caps_free(inb);
 	free(outb);
 	if (mac_running()) {

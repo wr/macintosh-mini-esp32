@@ -48,6 +48,7 @@ static volatile uint32 web_rows[WEB_SCREEN_ROW_WORDS];
 static uint8 palette_rgb[256 * 3];
 static volatile uint32 palette_version;
 static const uint16_t *instead;	/* RGB565 picture on the panel instead of the Mac's, while it's paused */
+static uint32 instead_rows[SCREEN_H];	/* a checksum of each of its rows, to send the page only what changed */
 
 class esp32_monitor_desc : public monitor_desc {
 public:
@@ -301,13 +302,22 @@ bool video_snapshot_info(int *w, int *h, int *bits, uint32 *row_bytes, const uin
  * the same picture once it changed; NULL to go back to the Mac's screen. */
 void video_show_instead(const uint16_t *rgb565)
 {
+	bool fresh = rgb565 != instead;
 	if (rgb565) video_hold = true;
 	instead = rgb565;
 	if (!rgb565) {
 		full_redraw = true;
 		video_hold = false;
 	}
-	for (int i = 0; i < WEB_SCREEN_ROW_WORDS; i++) __atomic_store_n(&web_rows[i], 0xffffffffu, __ATOMIC_RELAXED);
+	for (int y = 0; y < SCREEN_H; y++) {
+		uint32 sum = 0;
+		if (rgb565) {
+			const uint16_t *p = rgb565 + y * SCREEN_W;
+			for (int x = 0; x < SCREEN_W; x++) sum = sum * 31 + p[x];
+		}
+		if (fresh || sum != instead_rows[y]) __atomic_fetch_or(&web_rows[y >> 5], 1u << (y & 31), __ATOMIC_RELAXED);
+		instead_rows[y] = sum;
+	}
 }
 
 bool video_web_frame(web_screen_frame_t *f)
