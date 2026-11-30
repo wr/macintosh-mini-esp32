@@ -89,7 +89,7 @@ The link's AUDIO pin is left unconnected. P4 builds play sound through the P4 bo
 | J4 | 1 | 2×13 female socket, 2.54 mm, through-hole, 8.5 mm — Hong Cheng `HC-PM254-8.5H-2x13PZ` | [`C22373918`](https://www.lcsc.com/product-detail/C22373918.html) | P4 |
 | R1 | 1 | 10 kΩ 1% 0402 — UNI-ROYAL `0402WGF1002TCE` | [`C25744`](https://www.lcsc.com/product-detail/C25744.html) | P4 |
 
-Both sides carry parts, so order two-sided assembly; J2 and J4 are through-hole. J3's footprint, in `p4-interposer.pretty`, follows Liansheng's drawing: its pads are a little longer than KiCad's standard ones, and it has two holes for the header's locating pegs. Order red solder mask and white silkscreen, like the other rev 2027.01 boards. The screen side is inverted, like the Pi interposer's: the silkscreen is the background, and the lettering, the character and the open-hardware logo are bare mask. The branding is on the P4 side. The schematic carries the same `MPN` and `LCSC` fields, so a BOM exported from it matches this table.
+Both sides carry parts, so order two-sided assembly; J2 and J4 are through-hole. J3's footprint, in `p4-interposer.pretty`, follows Liansheng's drawing: its pads are a little longer than KiCad's standard ones, and it has two holes for the header's locating pegs. Order red solder mask and white silkscreen, like the other rev 2027.01 boards. The screen side carries one white label, THIS SIDE FACING SCREEN, with the lettering cut out of it; J2's pin names, the open-hardware logo and the character are plain white, as on the Pi interposer. The branding is on the P4 side. The schematic carries the same `MPN` and `LCSC` fields, so a BOM exported from it matches this table.
 
 ## Fabrication files
 
@@ -105,7 +105,7 @@ $K pcb export pos --format csv --units mm --side both -o production/p4-interpose
 $K sch export bom --fields 'Reference,${QUANTITY},Value,Footprint,MPN,LCSC' --group-by 'Value,Footprint,MPN' -o production/p4-interposer-bom.csv p4-interposer.kicad_sch
 ```
 
-Checks before ordering: `kicad-cli pcb drc --refill-zones --schematic-parity --severity-all p4-interposer.kicad_pcb` reports no errors and nothing unconnected, and ERC on the schematic is clean. DRC's only warnings are about the silkscreen art, and are expected: J2's outline runs under the screen side's white band, and the "Macintosh Mini" lettering has thinner strokes than the board's minimum for silkscreen text, as on the Pi interposer.
+Checks before ordering: `kicad-cli pcb drc --refill-zones --schematic-parity --severity-all p4-interposer.kicad_pcb` reports no errors and nothing unconnected, and ERC on the schematic is clean. DRC's only warning is expected: the "Macintosh Mini" lettering has thinner strokes than the board's minimum for silkscreen text, as on the Pi interposer.
 
 ## Licence
 
