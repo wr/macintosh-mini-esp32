@@ -142,8 +142,8 @@ var MiniDisks = (function () {
 
     // The action is the default button, except one that can't be undone: then Cancel is
     function confirm(text, yes, then, risky) {
-      ask.innerHTML = "<p>" + esc(text) + '</p><div class="acts"><button class="no' + (risky ? " dflt" : "") + '" type="button">Cancel</button>' +
-        '<button class="yes' + (risky ? "" : " dflt") + '" type="button">' + esc(yes) + "</button></div>";
+      ask.innerHTML = "<p>" + esc(text) + '</p><div class="acts"><button class="no' + (risky ? ' dflt" autofocus' : '"') +
+        ' type="button">Cancel</button><button class="yes' + (risky ? '"' : ' dflt" autofocus') + ' type="button">' + esc(yes) + "</button></div>";
       ask.querySelector(".no").onclick = function () { ask.close(); };
       ask.querySelector(".yes").onclick = function () { ask.close(); then(); };
       ask.showModal();
@@ -255,7 +255,7 @@ var MiniDisks = (function () {
       if (busy) h += jobBlock(job);
       h += '<div class="well dl">';
       data.disks.forEach(function (d, i) {
-        h += '<div class="dr">' + ICON + '<span class="nm"><span class="n">' + esc(d.name) +
+        h += '<div class="dr">' + ICON + '<span class="nm"><span class="nl"><span class="n">' + esc(d.name) + "</span>" +
           (d.startup ? '<span class="tag">Startup</span>' : "") + '</span><span class="z">' + size(d.size) + "</span></span>" +
           (busy ? "" : '<button class="dots" type="button" data-i="' + i + '" aria-haspopup="menu" aria-label="' +
             esc("What to do with " + d.name) + '">' + DOTS + "</button>") + "</div>";

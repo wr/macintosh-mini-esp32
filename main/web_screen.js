@@ -26,6 +26,12 @@
 
   // ------------------------------------------------------------ size
   // Whole-number scales keep the Mac's pixels sharp; smaller screens fit.
+  // An element's padding and borders, left and right
+  function across(el) {
+    var c = getComputedStyle(el);
+    return parseFloat(c.paddingLeft) + parseFloat(c.paddingRight) + parseFloat(c.borderLeftWidth) + parseFloat(c.borderRightWidth);
+  }
+  var bezel = document.querySelector(".bezel");
   function fit() {
     var full = (document.fullscreenElement || document.webkitFullscreenElement) === shot;
     // Room left for the screen: the page's margins, the bezel, the buttons
@@ -33,7 +39,7 @@
     var aw, ah, side = innerWidth - 440 >= 640;
     if (full) { aw = innerWidth; ah = innerHeight; }
     else if (side) { aw = innerWidth - 440; ah = innerHeight - 140; }
-    else { aw = Math.min(innerWidth, document.documentElement.clientWidth) - (innerWidth > 700 ? 64 : 52); ah = Infinity; }
+    else { aw = Math.min(innerWidth, document.documentElement.clientWidth) - across(document.body) - across(bezel) - across(shot); ah = Infinity; }
     desk.className = side || full ? "side" : "stack";
     var s = Math.min(aw / W, ah / H);
     if (s >= 1) s = Math.floor(s);

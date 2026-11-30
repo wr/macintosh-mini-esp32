@@ -47,8 +47,12 @@ static volatile bool dim_changed;
 
 bool settings_hostname_clean(char *name)
 {
+	char *p = name;
+	while (*p == ' ') p++;
+	memmove(name, p, strlen(p) + 1);
 	size_t n = strlen(name);
-	if (n == 0 || n > 63) return false;
+	while (n && name[n - 1] == ' ') name[--n] = 0;
+	if (n == 0 || n > SETTINGS_NAME_MAX) return false;
 	for (size_t i = 0; i < n; i++) {
 		char c = name[i];
 		if (c == ' ' || c == '_') c = '-';

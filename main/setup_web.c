@@ -359,9 +359,10 @@ static void put_settings(page_t *b, bool starting, const char *note, const char 
 	put(b, "<form method=\"post\" action=\"/settings\"><div class=\"grp\">"
 	       "<div class=\"r\"><label for=\"h\">Name</label><span class=\"v\"><input id=\"h\" name=\"hostname\" type=\"text\" value=\"");
 	put_esc(b, s.hostname);
-	put(b, "\" maxlength=\"63\" autocapitalize=\"off\" autocorrect=\"off\" autocomplete=\"off\" spellcheck=\"false\">"
+	put(b, "\" maxlength=\"%d\" autocapitalize=\"off\" autocorrect=\"off\" autocomplete=\"off\" spellcheck=\"false\">"
 	       "<span class=\"sfx\">.local</span></span></div>"
-	       "<div class=\"r\"><label for=\"c\">Startup chime</label><span class=\"v\"><select id=\"c\" name=\"chime\">");
+	       "<div class=\"r\"><label for=\"c\">Startup chime</label><span class=\"v\"><select id=\"c\" name=\"chime\">",
+	    SETTINGS_NAME_MAX);
 	for (int i = 0; settings_chimes[i].name; i++) {
 		put(b, "<option value=\"%s\"%s>%s</option>", settings_chimes[i].file,
 		    strcmp(s.chime, settings_chimes[i].file) == 0 ? " selected" : "", settings_chimes[i].name);
@@ -446,7 +447,7 @@ static esp_err_t mac_page(httpd_req_t *req, const char *note, const char *error)
 	        "<input id=\"kbin\" autocapitalize=\"off\" autocorrect=\"off\" autocomplete=\"off\" spellcheck=\"false\" aria-hidden=\"true\">"
 	        "<textarea id=\"clipin\" aria-hidden=\"true\" tabindex=\"-1\"></textarea>"
 	        "<dialog id=\"ask\"><p>Restart your Mac? Anything not saved will be lost.</p>"
-	        "<div class=\"acts\"><button id=\"no\" type=\"button\">Cancel</button><button id=\"yes\" class=\"dflt\" type=\"button\">Restart</button></div></dialog>"
+	        "<div class=\"acts\"><button id=\"no\" type=\"button\">Cancel</button><button id=\"yes\" class=\"dflt\" type=\"button\" autofocus>Restart</button></div></dialog>"
 	        "<script>%s</script><script>%s\nMiniDisks.window(document.getElementById(\"dbody\"));</script></body></html>",
 	    web_screen_js, web_disks_js);
 	return send_page(req, &b);
@@ -660,7 +661,7 @@ static esp_err_t on_settings(httpd_req_t *req)
 	const char *error = NULL;
 	if (form_get(body, "hostname", name, sizeof(name))) {
 		if (settings_hostname_clean(name)) strlcpy(s.hostname, name, sizeof(s.hostname));
-		else error = "That name didn't change: use letters, numbers and hyphens, with no hyphen at either end.";
+		else error = "That name didn't change: use up to 32 letters, numbers and hyphens, with no hyphen at either end.";
 	}
 	form_get(body, "chime", s.chime, sizeof(s.chime));
 	if (form_get(body, "tz", v, sizeof(v)) && settings_tz_rule(v)) strlcpy(s.tz_name, v, sizeof(s.tz_name));
@@ -692,6 +693,7 @@ static esp_err_t on_settings(httpd_req_t *req)
 	if (colon) *colon = 0;
 	snprintf(was, sizeof(was), "%s.local", old);
 	if (renamed && strcasecmp(host, was) == 0) {
+		vTaskDelay(pdMS_TO_TICKS(1500));	/* the new name is announced before the browser looks it up */
 		char to[96];
 		snprintf(to, sizeof(to), "http://%s.local/?saved", s.hostname);
 		return redirect(req, to);
