@@ -299,6 +299,37 @@ bool mac_link_restart_asked(void)
 	return asked;
 }
 
+/* ---------------------------------------------------------------- Mac OS's memory */
+
+/* The last amounts, packed in one word (all << 16 | free, 64 KB units) so core 0
+ * never reads one from one request and one from the next. Kept until the Mac
+ * starts again: Maclock Status only asks while applications wait for events,
+ * and it can't be taken out without a restart. */
+#define STARTING_MS 60000	/* Mac OS has started and Maclock Status is asking by then */
+static volatile uint32_t mac_start_ms, memory;	/* ms, as above */
+static volatile bool status_heard, memory_heard;	/* since the Mac started */
+
+void mac_link_heard_memory(unsigned all, unsigned free)
+{
+	status_heard = true;
+	if (!all) return;	/* Maclock Setup, an older Maclock Status, or no Process Manager yet */
+	memory = (all & 0xFFFF) << 16 | (free & 0xFFFF);
+	memory_heard = true;
+}
+
+int mac_link_memory(uint64_t *all, uint64_t *free)
+{
+	uint32_t m = memory;
+	if (memory_heard && (m >> 16)) {
+		*all = (uint64_t)(m >> 16) << 16;
+		*free = (uint64_t)(m & 0xFFFF) << 16;
+		if (*free > *all) *free = *all;
+		return MAC_MEM_OK;
+	}
+	if ((uint32_t)(esp_timer_get_time() / 1000) - mac_start_ms < STARTING_MS) return MAC_MEM_STARTING;
+	return status_heard ? MAC_MEM_OLD : MAC_MEM_NONE;
+}
+
 void mac_link_restarting(bool ok, int err, int where)
 {
 	if (!asked) return;
@@ -313,6 +344,8 @@ void mac_link_restarting(bool ok, int err, int where)
  * its own restarts only Mac OS, as before. */
 void mac_link_mac_reset(void)
 {
+	mac_start_ms = (uint32_t)(esp_timer_get_time() / 1000);
+	status_heard = memory_heard = false;
 	heard = false;
 	asked = false;
 	if ((restart_state == IDLE && !taken) || !restarter) return;

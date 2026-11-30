@@ -201,6 +201,7 @@ static void answer(void)
 	int16 v3 = (int16)((request[8] << 8) | request[9]);
 	uint8 *data = reply + 6;
 	if (code == kStatus && (v & 1)) mac_link_heard_restarter();	/* Maclock Status: it restarts Mac OS when asked */
+	if (code == kStatus) mac_link_heard_memory((uint16)v2, (uint16)v3);	/* and how much of Mac OS's memory is in use */
 	int n = status_block(code, data);
 	if (n < 0) {
 		int result = set(code, v, v2, v3);

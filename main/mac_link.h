@@ -11,6 +11,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -55,8 +56,17 @@ void mac_link_start_restarts(void (*restart_now)(void));
 void mac_link_restart(void);
 int mac_link_restart_mode(void);	/* what Restart does now: MAC_RESTART_... */
 
+/* Mac OS's memory, as Maclock Status reports it with each 'MS' (p1 and p2 in
+ * mac/MiniLink.h), for System Stats. MAC_MEM_OK fills in all of it and what's
+ * free, in bytes. Otherwise: MAC_MEM_STARTING in Mac OS's first minute,
+ * MAC_MEM_OLD when what asks for the status doesn't say (an older Maclock
+ * Status), MAC_MEM_NONE when nothing asks (no Maclock Status). */
+enum { MAC_MEM_OK, MAC_MEM_STARTING, MAC_MEM_OLD, MAC_MEM_NONE };
+int mac_link_memory(uint64_t *all, uint64_t *free);
+
 /* From the modem port (the 68k task) */
 void mac_link_heard_restarter(void);	/* an 'MS' from software that restarts Mac OS */
+void mac_link_heard_memory(unsigned all, unsigned free);	/* every 'MS': 64 KB units, 0 when not said */
 bool mac_link_restart_asked(void);	/* flag 64 */
 void mac_link_restarting(bool ok, int err, int where);	/* 'Mr': the Mac OS error when not ok */
 void mac_link_mac_reset(void);	/* the Mac is starting again */

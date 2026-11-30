@@ -23,6 +23,10 @@
  *        chime (word), chime count (word), network name (Str32, then a pad
  *        byte), IP address (Str15). 62 bytes. p0 1: the asker restarts Mac OS
  *        when flag 64 asks it to, and says so with 'Mr' (Maclock Status does).
+ *        p1, p2: Mac OS's memory in 64 KB units, all of it and what's free for
+ *        applications (TempFreeMem), for the Mini's System Stats; 0 and 0 when
+ *        not known (Maclock Status before it said, or before the Process
+ *        Manager has started).
  *   'MC' chimes: count (byte), then each name (Pascal strings), numbered from 1
  *   'MP' settings: version (word, 1), brightness (word, 2-100), flags (word:
  *        16 night dimming on, 32 the time zone has a place, so sunset and
@@ -85,6 +89,7 @@ enum {
 	kSunKnown = 32,
 	kRestartAsked = 64,	/* in 'MS' flags */
 	kCanRestart = 1,	/* 'MS' p0 */
+	kMemoryUnit = 16,	/* 'MS' p1 and p2 count 1 << 16 bytes */
 
 	kSunset = 24 * 60,
 	kSunrise = 24 * 60 + 1,

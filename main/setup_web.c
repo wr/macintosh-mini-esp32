@@ -16,6 +16,8 @@
 #include "disks.h"
 #include "disks_web.h"
 #include "downloads.h"
+#include "mac_busy.h"
+#include "mac_link.h"
 #include "mac_pause.h"
 #include "net.h"
 #include "settings.h"
@@ -490,17 +492,19 @@ static esp_err_t mac_page(httpd_req_t *req, const char *note, const char *bad_na
 	        "<textarea id=\"clipin\" aria-hidden=\"true\" tabindex=\"-1\"></textarea>"
 	        "<dialog id=\"ask\"><p>Restart your Mac? Anything not saved will be lost.</p>"
 	        "<div class=\"acts\"><button id=\"no\" type=\"button\">Cancel</button><button id=\"yes\" class=\"dflt\" type=\"button\" autofocus>Restart</button></div></dialog>"
-	        /* System Stats: web_screen.js fills it from /about.json while it's open */
+	        /* System Stats: web_screen.js fills it from /about.json while it's open. Two
+	         * boxes: Mac OS, inside the emulator, and the ESP32 that runs it */
 	        "<dialog id=\"aboutd\" class=\"about\" aria-labelledby=\"abt\"><div class=\"bar\"><h1 id=\"abt\">System Stats</h1></div><div class=\"body\">"
-	        "<div class=\"grp\"><div class=\"r\"><span>Uptime</span><span class=\"v\" id=\"a-up\"></span></div>"
-	        "<div class=\"r\"><span>Processor</span><span class=\"v\" id=\"a-cpu\"></span></div>"
-	        "<div class=\"r\"><span>Wi-Fi</span><span class=\"v\" id=\"a-wifi\"></span></div></div>"
-	        /* the memory chip in three: the Mac's, the Mini's own, free */
-	        "<div class=\"meter\"><div class=\"t\"><span>Memory</span><span id=\"a-mem\"></span></div>"
-	        "<div class=\"mbar split\"><i id=\"a-mem-mac\" class=\"mac\"></i><i id=\"a-mem-mini\" class=\"mini\"></i></div>"
-	        "<div class=\"legend\"><span class=\"mac\">Mac <b id=\"a-mac\"></b></span><span class=\"mini\">Mini <b id=\"a-mini\"></b></span>"
-	        "<span class=\"free\">Free <b id=\"a-free\"></b></span></div></div>"
+	        "<fieldset class=\"grp\"><legend>Mac OS</legend>"
+	        "<div class=\"meter\"><div class=\"t\"><span>Processor <span class=\"muted\" id=\"a-cpu\"></span></span><span id=\"a-mbusy\"></span></div>"
+	        "<div class=\"mbar\"><i id=\"a-mbusy-bar\"></i></div></div>"
+	        "<div class=\"meter\"><div class=\"t\"><span>Memory</span><span id=\"a-mmem\"></span></div><div class=\"mbar\"><i id=\"a-mmem-bar\"></i></div></div>"
+	        "</fieldset><fieldset class=\"grp\"><legend>ESP32</legend>"
+	        "<div class=\"meter\"><div class=\"t\"><span>Processor</span><span id=\"a-ebusy\"></span></div><div class=\"mbar\"><i id=\"a-ebusy-bar\"></i></div></div>"
+	        "<div class=\"meter\"><div class=\"t\"><span>Memory</span><span id=\"a-emem\"></span></div><div class=\"mbar\"><i id=\"a-emem-bar\"></i></div></div>"
 	        "<div class=\"meter\"><div class=\"t\"><span>SD card</span><span id=\"a-sd\"></span></div><div class=\"mbar\"><i id=\"a-sd-bar\"></i></div></div>"
+	        "<div class=\"r\"><span>Uptime</span><span class=\"v\" id=\"a-up\"></span></div>"
+	        "<div class=\"r\"><span>Wi-Fi</span><span class=\"v\" id=\"a-wifi\"></span></div></fieldset>"
 	        "<div class=\"foot\"><span class=\"muted\" id=\"a-ver\"></span><button id=\"aok\" class=\"dflt\" type=\"button\" autofocus>OK</button></div>"
 	        "</div></dialog>"
 	        "<script>%s</script><script>%s\nMiniDisks.window(document.getElementById(\"dbody\"));</script></body></html>",
@@ -783,20 +787,33 @@ static esp_err_t on_settings(httpd_req_t *req)
 	return settings_page(req, false, note, bad_name);
 }
 
-/* System Stats, for web_screen.js: sizes in bytes, the signal in dBm.
- * mem: the memory chip's free space and size; the Mac's RAM is part of it */
+/* System Stats, for web_screen.js: sizes in bytes as [free, all], the signal
+ * in dBm, busy in percent over the last few seconds.
+ * mac: the emulated Mac. cpu is the 680x0 (0 until it starts); mem is Mac OS's
+ *   memory as Maclock Status reports it, or why it can't be shown.
+ * esp: the ESP32's own share: core 0, which runs everything but the 68k, and
+ *   the memory left to it once the Mac's RAM is set aside (the memory chip and
+ *   the processor's own RAM together). */
 static esp_err_t on_about(httpd_req_t *req)
 {
+	static const char *const why[] = {[MAC_MEM_STARTING] = "starting", [MAC_MEM_OLD] = "old", [MAC_MEM_NONE] = "none"};
 	static char radio[24];
 	if (!radio[0] || strcmp(radio, "unknown") == 0) net_radio_version(radio, sizeof(radio));
 	int cpu;
 	uint32_t ram;
 	mac_about(&cpu, &ram);
+	uint64_t mac_all = 0, mac_free = 0;
+	int mac_mem = cpu ? mac_link_memory(&mac_all, &mac_free) : MAC_MEM_STARTING;
+	uint64_t own_all = (uint64_t)esp_psram_get_size() - ram + heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
+	uint64_t own_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) + heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
 	page_t b;
 	page_alloc(&b);
-	put(&b, "{\"up\":%lld,\"cpu\":%d,\"ram\":%lu,\"mem\":[%u,%u],\"sd\":[%llu,%llu],\"version\":",
-	    (long long)(esp_timer_get_time() / 1000000), cpu, (unsigned long)ram,
-	    (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)esp_psram_get_size(),
+	put(&b, "{\"up\":%lld,\"mac\":{\"cpu\":%d,\"busy\":%d,\"mem\":", (long long)(esp_timer_get_time() / 1000000), cpu,
+	    mac_busy_percent());
+	if (mac_mem == MAC_MEM_OK) put(&b, "[%llu,%llu]}", (unsigned long long)mac_free, (unsigned long long)mac_all);
+	else put(&b, "\"%s\"}", why[mac_mem]);
+	put(&b, ",\"esp\":{\"busy\":%d,\"mem\":[%llu,%llu]},\"sd\":[%llu,%llu],\"version\":", board_busy_percent(),
+	    (unsigned long long)own_free, (unsigned long long)own_all,
 	    (unsigned long long)board_card_free_mb() << 20, (unsigned long long)board_card_size_mb() << 20);
 	put_json(&b, update_version());
 	put(&b, ",\"radio\":");

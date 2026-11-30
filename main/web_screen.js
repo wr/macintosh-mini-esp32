@@ -386,19 +386,37 @@
     e.appendChild(document.createTextNode(parts[0]));
     if (parts[1]) e.appendChild(el("span", "muted", "\u00b7 " + parts[1]));
   }
-  function meter(id, pair) {	// "<b>3.9 MB</b> free of 32 MB", and how full its bar is
-    var e = $(id), free = pair[0], total = pair[1], bar = $(id + "-bar");
+  // A meter's text and how full its bar is: "<b>28.8 GB</b> free of 29.7 GB",
+  // "<b>9.6 MB</b> used of 24 MB", "<b>18%</b> busy"; with no bar, only the words
+  function meter(id, bold, rest, full) {
+    var e = $(id), bar = $(id + "-bar");
     e.textContent = "";
-    if (total) { e.appendChild(el("b", "", size(free))); e.appendChild(document.createTextNode(" free of " + size(total))); }
-    if (bar) bar.style.width = total ? ((total - free) / total * 100).toFixed(1) + "%" : "0";
+    if (bold) e.appendChild(el("b", "", bold));
+    e.appendChild(document.createTextNode(rest));
+    bar.parentNode.hidden = full == null;
+    bar.style.width = full == null ? "0" : Math.min(Math.max(full, 0), 100).toFixed(1) + "%";
   }
+  function used(id, pair) {	// [free, all]
+    meter(id, size(pair[1] - pair[0]), " used of " + size(pair[1]), pair[1] ? (pair[1] - pair[0]) / pair[1] * 100 : 0);
+  }
+  var MAC_MEM = { starting: "Starting up", old: "Needs a newer Maclock Status", none: "Needs Maclock Status" };
   var SIGNAL = ["", "Weak", "Fair", "Good", "Excellent"];
   function aboutFill() {
     if (statsBusy || document.hidden) return Promise.resolve();	// one question at a time
     statsBusy = true;
     return fetch("/about.json", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (j) {
+      // Mac OS: the 68k and its memory, inside the emulator
+      var mac = j.mac;
+      $("a-cpu").textContent = mac.cpu ? "\u00b7 680" + mac.cpu + "0" : "";
+      if (mac.cpu) meter("a-mbusy", mac.busy + "%", " busy", mac.busy);
+      else meter("a-mbusy", "", "Starting up");
+      if (typeof mac.mem === "string") meter("a-mmem", "", MAC_MEM[mac.mem] || "");
+      else used("a-mmem", mac.mem);
+      // The ESP32: the other core, its own memory, the card
+      meter("a-ebusy", j.esp.busy + "%", " busy", j.esp.busy);
+      used("a-emem", j.esp.mem);
+      meter("a-sd", size(j.sd[0]), " free of " + size(j.sd[1]), j.sd[1] ? (j.sd[1] - j.sd[0]) / j.sd[1] * 100 : 0);
       $("a-up").textContent = upFor(j.up);
-      $("a-cpu").textContent = j.cpu ? "680" + j.cpu + "0" : "Starting up";
       var w = j.wifi, e = $("a-wifi");
       if (w) {
         fill("a-wifi", [w.ssid, w.ip]);
@@ -409,16 +427,6 @@
         for (var b = 1; b <= 4; b++) sig.appendChild(el("i", b > bars ? "off" : "")).style.height = (2 + 2 * b) + "px";
         e.insertBefore(sig, e.firstChild);
       } else fill("a-wifi", ["Not connected"]);
-      // The memory chip: the Mac's RAM, the Mini's own share (the screen, the ROM,
-      // Wi-Fi, the web pages), and what's free
-      var free = j.mem[0], chip = j.mem[1], mac = j.ram, mini = Math.max(chip - mac - free, 0);
-      meter("a-mem", j.mem);
-      $("a-mem-mac").style.width = (mac / chip * 100).toFixed(1) + "%";
-      $("a-mem-mini").style.width = (mini / chip * 100).toFixed(1) + "%";
-      $("a-mac").textContent = size(mac);
-      $("a-mini").textContent = size(mini);
-      $("a-free").textContent = size(free);
-      meter("a-sd", j.sd);
       $("a-ver").textContent = "Version " + j.version + " \u00b7 Wi-Fi radio " + j.radio;
     }).catch(function () {}).then(function () { statsBusy = false; });
   }
