@@ -224,6 +224,7 @@ void disks_delete_marked(void)
 		unlink(path);
 	}
 	free(marks);
+	rmdir(MARKS);	/* the folder is there only while a disk is marked */
 }
 
 /* ---------------------------------------------------------------- the list */
