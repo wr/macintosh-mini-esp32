@@ -341,7 +341,7 @@
 
   // ------------------------------------------------------------ System Stats
   // Its numbers, fresh every 2 s while it's open and in view
-  var about = $("aboutd"), aboutTimer = 0, asking = false;
+  var about = $("aboutd"), aboutTimer = 0, statsBusy = false;
   function size(n) {
     var u = ["bytes", "KB", "MB", "GB", "TB"], i = 0;
     while (n >= 1024 && i < 4) { n /= 1024; i++; }
@@ -374,8 +374,8 @@
   }
   var SIGNAL = ["", "Weak", "Fair", "Good", "Excellent"];
   function aboutFill() {
-    if (asking || document.hidden) return Promise.resolve();	// one question at a time
-    asking = true;
+    if (statsBusy || document.hidden) return Promise.resolve();	// one question at a time
+    statsBusy = true;
     return fetch("/about.json", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (j) {
       $("a-up").textContent = upFor(j.up);
       $("a-cpu").textContent = j.cpu ? "680" + j.cpu + "0" : "Starting up";
@@ -400,7 +400,7 @@
       $("a-free").textContent = size(free);
       meter("a-sd", j.sd);
       $("a-ver").textContent = "Version " + j.version + " \u00b7 Wi-Fi radio " + j.radio;
-    }).catch(function () {}).then(function () { asking = false; });
+    }).catch(function () {}).then(function () { statsBusy = false; });
   }
   $("about").addEventListener("click", function () {
     // Opens with its numbers in, unless the Mini is slow to give them
