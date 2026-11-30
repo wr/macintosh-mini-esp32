@@ -10,6 +10,7 @@ It's the ESP32 counterpart of the Pi build's [GPIO interposer](https://github.co
 
 - **Screen side:** J3, a 2×20 header, plugs into the screen's 40-pin socket, in the same place as on the Pi interposer. J2, a 1×8 socket, plugs straight onto the main board's 8-pin `Link` header, and sits where the Pi interposer's socket does. The 2027.01 header counts its pins the other way round from the 2026.11 one, so J2 is turned round to match: seen from the screen side, pin 1 (`SDA`) is on the right. Every pin is labelled, on both sides. The pin numbers match the main board's, so a straight 8-way cable, pin 1 to pin 1, also works.
 - **Heights:** the screen's socket is only 4 mm tall, so J3 has 3 mm pins: they go all the way in and the screen's board sits 6.54 mm in front of the interposer, with the socket resting on J3's plastic. A header with the usual 6 mm pins bottoms out on the screen's board instead, with about 2 mm of bare pin showing. That brings the interposer close to the main board, so J2 is a short socket, 3.55 mm tall: the main board's link header has 4 mm pins, and about 1.7 mm of them shows between the two.
+- **Spacer:** J1 and J4 hold the P4 board firmly, but the interposer's top half is held off the screen only by J3 at the bottom. A printed post, stuck on the screen side with foam tape, rests on the back of the screen and stops the stack tipping toward it. See [`../p4-spacer/`](../p4-spacer/).
 - **P4 side:** J1 and J4, two 2×13 sockets, plug onto the P4 board's pin headers. The P4 board sits a quarter turn round with its parts facing the screen. Seen from inside the clock, its USB-C port and card slot are on the left, and its Ethernet and USB-A jacks are on the right, where the interposer is cut away so the jacks have room and a keyboard or mouse can plug in.
 - The interposer's top edge is 5.7 mm above the top of the screen's board, and the P4 board's top edge is 4.1 mm above it.
 - The spacing between the P4 board's two headers (46.5 mm, slightly off the 2.54 mm grid) comes from Waveshare's own layout drawing in its schematic PDF, and was checked against a real board with a 1:1 print.
@@ -90,6 +91,8 @@ The link's AUDIO pin is left unconnected. P4 builds play sound through the P4 bo
 | R1 | 1 | 10 kΩ 1% 0402 — UNI-ROYAL `0402WGF1002TCE` | [`C25744`](https://www.lcsc.com/product-detail/C25744.html) | P4 |
 
 Both sides carry parts, so order two-sided assembly; J2 and J4 are through-hole. J3's footprint, in `p4-interposer.pretty`, follows Liansheng's drawing: its pads are a little longer than KiCad's standard ones, and it has two holes for the header's locating pegs. Order red solder mask and white silkscreen, like the other rev 2027.01 boards. The screen side carries one white label, THIS SIDE FACING SCREEN, with the lettering cut out of it; J2's pin names, the open-hardware logo and the character are plain white, as on the Pi interposer. The branding is on the P4 side. The schematic carries the same `MPN` and `LCSC` fields, so a BOM exported from it matches this table.
+
+Two more items aren't part of the board order. The owner supplies and fits them: the printed post from [`../p4-spacer/`](../p4-spacer/), and a piece of double-sided foam mounting tape about 1 mm thick, enough to cover the post's 8 mm end.
 
 ## Fabrication files
 
