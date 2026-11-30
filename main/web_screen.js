@@ -30,16 +30,18 @@
     var full = (document.fullscreenElement || document.webkitFullscreenElement) === shot;
     // Room left for the screen: the page's margins, the bezel, the buttons
     // below it and, side by side, the Settings window
-    var aw, ah, side = innerWidth - 430 >= 640;
+    var aw, ah, side = innerWidth - 440 >= 640;
     if (full) { aw = innerWidth; ah = innerHeight; }
-    else if (side) { aw = innerWidth - 430; ah = innerHeight - 160; }
-    else { aw = Math.min(innerWidth, document.documentElement.clientWidth) - (innerWidth > 700 ? 76 : 56); ah = Infinity; }
+    else if (side) { aw = innerWidth - 440; ah = innerHeight - 140; }
+    else { aw = Math.min(innerWidth, document.documentElement.clientWidth) - (innerWidth > 700 ? 64 : 52); ah = Infinity; }
     desk.className = side || full ? "side" : "stack";
     var s = Math.min(aw / W, ah / H);
     if (s >= 1) s = Math.floor(s);
     cv.style.width = Math.round(W * s) + "px";
     cv.style.height = Math.round(H * s) + "px";
     cv.style.imageRendering = s >= 1 ? "pixelated" : "auto";
+    // Mac OS rounds the screen's corners 5 pixels; the frame around it follows
+    shot.style.setProperty("--sr", (5 * s).toFixed(1) + "px");
   }
   addEventListener("resize", fit);
   document.addEventListener("fullscreenchange", function () { fit(); cv.focus(); });

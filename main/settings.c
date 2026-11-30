@@ -45,9 +45,24 @@ const chime_t settings_chimes[] = {
 
 static volatile bool dim_changed;
 
+bool settings_hostname_clean(char *name)
+{
+	size_t n = strlen(name);
+	if (n == 0 || n > 63) return false;
+	for (size_t i = 0; i < n; i++) {
+		char c = name[i];
+		if (c == ' ' || c == '_') c = '-';
+		else if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+		else if (!(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-') return false;
+		name[i] = c;
+	}
+	return name[0] != '-' && name[n - 1] != '-';
+}
+
 void settings_load(settings_t *s)
 {
 	memset(s, 0, sizeof(*s));
+	strcpy(s->hostname, SETTINGS_NAME_DEFAULT);
 	strcpy(s->chime, "StartupMacII");
 	s->dim_on = true;
 	s->dim_from = 22 * 60;
@@ -55,7 +70,10 @@ void settings_load(settings_t *s)
 	s->dim_level = 20;
 	nvs_handle_t h;
 	if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return;
-	size_t n = sizeof(s->chime);
+	size_t n = sizeof(s->hostname);
+	if (nvs_get_str(h, "hostname", s->hostname, &n) != ESP_OK || !settings_hostname_clean(s->hostname))
+		strcpy(s->hostname, SETTINGS_NAME_DEFAULT);
+	n = sizeof(s->chime);
 	nvs_get_str(h, "chime", s->chime, &n);
 	n = sizeof(s->tz_name);
 	nvs_get_str(h, "tz_name", s->tz_name, &n);
@@ -109,7 +127,8 @@ bool settings_save(const settings_t *s)
 {
 	nvs_handle_t h;
 	if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return false;
-	bool ok = nvs_set_str(h, "chime", s->chime) == ESP_OK && nvs_set_str(h, "tz_name", s->tz_name) == ESP_OK &&
+	bool ok = nvs_set_str(h, "hostname", s->hostname) == ESP_OK &&
+	          nvs_set_str(h, "chime", s->chime) == ESP_OK && nvs_set_str(h, "tz_name", s->tz_name) == ESP_OK &&
 	          nvs_set_u8(h, "dim_on", s->dim_on) == ESP_OK && nvs_set_u16(h, "dim_from", s->dim_from) == ESP_OK &&
 	          nvs_set_u16(h, "dim_until", s->dim_until) == ESP_OK && nvs_set_u8(h, "dim_level", s->dim_level) == ESP_OK &&
 	          nvs_set_u8(h, "saved", 1) == ESP_OK && nvs_commit(h) == ESP_OK;

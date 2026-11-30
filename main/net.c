@@ -11,6 +11,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "net.h"
+#include "settings.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -129,9 +130,18 @@ static void join(const char *ssid, const char *pass)
 	ESP_LOGI(TAG, "joining \"%s\"", ssid);
 }
 
+void net_set_hostname(const char *name)
+{
+	esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+	if (sta) esp_netif_set_hostname(sta, name);
+}
+
 static void net_task(void *arg)
 {
-	esp_netif_create_default_wifi_sta();
+	esp_netif_t *sta = esp_netif_create_default_wifi_sta();
+	settings_t s;
+	settings_load(&s);
+	esp_netif_set_hostname(sta, s.hostname);	/* what the router lists the Mini as */
 	esp_netif_t *ap = esp_netif_create_default_wifi_ap();
 	/* Hand phones on the hotspot the Mini itself as their name server, so
 	 * every lookup lands on the setup page */
