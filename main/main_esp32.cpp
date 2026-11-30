@@ -27,6 +27,7 @@
 #include "update.h"
 #include "usb_input.h"
 #include "mac_link.h"
+#include "mac_busy.h"
 #include "adb.h"
 
 #include <dirent.h>
@@ -120,6 +121,7 @@ static void one_second(void)
 	WriteMacInt32(0x20c, TimerDateTime());
 	SetInterruptFlag(INTFLAG_1HZ);
 	TriggerInterrupt();
+	mac_busy_update();
 
 	static int seconds;
 	static uint32 last_blocks;
@@ -131,8 +133,8 @@ static void one_second(void)
 		static uint32 lr, lk, lu;
 		ESP_LOGI(TAG, "on-chip RAM free: %u KB (largest block %u KB)", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
 		         (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
-		ESP_LOGI(TAG, "68k: %.1f MIPS average, %.1f MIPS flat out (%lu cycles per instruction); disk: %lu reads, %lu KB, %lu ms",
-		         (b - last_blocks) * 65536.0 / 10e6, 400.0 * 65536 / best, (unsigned long)(best / 65536),
+		ESP_LOGI(TAG, "68k: %.1f MIPS average, %.1f MIPS flat out (%lu cycles per instruction), busy %d%%; disk: %lu reads, %lu KB, %lu ms",
+		         (b - last_blocks) * 65536.0 / 10e6, 400.0 * 65536 / best, (unsigned long)(best / 65536), mac_busy_percent(),
 		         (unsigned long)(disk_reads - lr), (unsigned long)(disk_read_kb - lk), (unsigned long)((disk_read_us - lu) / 1000));
 		lr = disk_reads; lk = disk_read_kb; lu = disk_read_us;
 		last_blocks = b;
@@ -330,8 +332,8 @@ extern "C" void app_main(void)
 	mac_started = true;
 	usb_input_init();
 	xTaskCreatePinnedToCore(tick_task, "tick", 4096, NULL, 10, NULL, 0);
-	/* Lowest priority: the 68k never blocks, so anything else that lands on
-	 * core 1 (lwIP, Wi-Fi, timers) has to be able to preempt it. */
+	/* Low priority: the 68k only rests while Mac OS is idle, so anything else
+	 * that lands on core 1 (lwIP, Wi-Fi, timers) has to be able to preempt it. */
 	/* The 68k's stack is reserved at build time in on-chip RAM, so it can't
 	 * lose out at start-up to Wi-Fi and the bigger cache. */
 	static StackType_t cpu_stack[24 * 1024 / sizeof(StackType_t)];
