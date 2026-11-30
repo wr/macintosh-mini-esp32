@@ -437,7 +437,9 @@
   }
   $("about").addEventListener("click", function () {
     // Opens with its numbers in, unless the Mini is slow to give them
-    var open = function () { if (!about.open) about.showModal(); };
+    var closed = false;	// closed before the slow answer came: leave it closed
+    about.addEventListener("close", function () { closed = true; }, { once: true });
+    var open = function () { if (!about.open && !closed) about.showModal(); };
     var slow = setTimeout(open, 400);
     aboutFill().then(function () { clearTimeout(slow); open(); });
     clearInterval(aboutTimer);
