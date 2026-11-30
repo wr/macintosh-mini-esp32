@@ -18,6 +18,15 @@
   var WATCH = (touch ? "Tap" : "Click") + " to use your Mac";
   var TAKEN = "Your Mac is in use from another browser. " + (touch ? "Tap" : "Click") + " to use it here.";
   var LOST = "Can't reach your Mini. Trying again…";
+  var RESTARTING = "Restarting…";
+  // What Restart does, as the Mini says: "now" restarts it at once, "asks" asks
+  // Mac OS first (through Maclock Status), "busy" while Mac OS is restarting
+  var restart = "now";
+  var ASK = {
+    now: ["Restart your Mac? Anything not saved will be lost.", "Restart"],
+    asks: ["Restart your Mac? Open applications will quit first and ask you to save any changes.", "Restart"],
+    busy: ["Your Mac is still restarting. Restart it now? Anything not saved will be lost.", "Restart now"]
+  };
 
   if (touch) document.body.classList.add("coarse");
   if (touch) cmd.textContent = "⌘";
@@ -91,9 +100,12 @@
   // ------------------------------------------------------------ connection
   function send(s) { if (ws && ws.readyState === 1) ws.send(s); }
 
+  var shown = "";
   function show(text) {
-    pill.textContent = text || "";
-    pill.hidden = !text;
+    shown = text || "";
+    var t = restart === "busy" && shown !== LOST ? RESTARTING : shown;
+    pill.textContent = t;
+    pill.hidden = !t;
   }
 
   function state(s) {
@@ -120,7 +132,9 @@
       heard = performance.now();
       shot.classList.remove("lost");
       if (m.data === ".") return;
-      if (typeof m.data === "string") state(m.data); else screen(m.data);
+      if (typeof m.data !== "string") screen(m.data);
+      else if (m.data.slice(0, 8) === "restart ") { restart = m.data.slice(8); show(shown); if (ask.open) asking(); }
+      else state(m.data);
     };
     ws.onclose = lost;
   }
@@ -289,7 +303,13 @@
   });
 
   // ------------------------------------------------------------ buttons
-  $("restart").addEventListener("click", function () { ask.showModal(); });
+  // The open dialog changes with what Restart does, so it never promises what won't happen
+  function asking() {
+    var a = ASK[restart] || ASK.now;
+    ask.querySelector("p").textContent = a[0];
+    $("yes").textContent = a[1];
+  }
+  $("restart").addEventListener("click", function () { asking(); ask.showModal(); });
   $("no").addEventListener("click", function () { ask.close(); });
   $("yes").addEventListener("click", function () {
     ask.close();

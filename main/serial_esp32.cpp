@@ -40,6 +40,7 @@ enum {
 	kSetZone = 0x4D7A,	/* 'Mz' */
 	kSetBrightness = 0x4D62,	/* 'Mb' */
 	kPlayChime = 0x4D70,	/* 'Mp' */
+	kRestarting = 0x4D72,	/* 'Mr' */
 	kVersion = 1,
 	kRequestSize = 10,
 	kStatusSize = 62,
@@ -106,7 +107,7 @@ static int status_block(int code, uint8 *p)
 		memset(p, 0, kStatusSize);
 		put16(p, kVersion);
 		put16(p + 2, (s.battery >= 0 ? 1 : 0) | (s.charging ? 2 : 0) | (s.battery_made_up ? 4 : 0) |
-		                 (s.wifi ? 8 : 0) | (s.dim_on ? 16 : 0));
+		                 (s.wifi ? 8 : 0) | (s.dim_on ? 16 : 0) | (mac_link_restart_asked() ? 64 : 0));
 		put16(p + 4, s.battery);
 		put16(p + 6, s.rssi);
 		put16(p + 8, s.chime);
@@ -155,7 +156,7 @@ static int status_block(int code, uint8 *p)
 
 /* A set request's result: 0 done, paramErr for a value out of range, or 1 for
  * a code that isn't a set request */
-static int set(int code, int v, int v2)
+static int set(int code, int v, int v2, int v3)
 {
 	switch (code) {
 	case kSetChime:
@@ -185,6 +186,9 @@ static int set(int code, int v, int v2)
 		if (v < 1 || v > mac_link_chime_count()) return paramErr;
 		mac_link_play_chime(v);
 		return 0;
+	case kRestarting:
+		mac_link_restarting(v == 1, v2, v3);
+		return 0;
 	}
 	return 1;
 }
@@ -194,10 +198,12 @@ static void answer(void)
 {
 	int code = (request[2] << 8) | request[3];
 	int16 v = (int16)((request[4] << 8) | request[5]), v2 = (int16)((request[6] << 8) | request[7]);
+	int16 v3 = (int16)((request[8] << 8) | request[9]);
 	uint8 *data = reply + 6;
+	if (code == kStatus && (v & 1)) mac_link_heard_restarter();	/* Maclock Status: it restarts Mac OS when asked */
 	int n = status_block(code, data);
 	if (n < 0) {
-		int result = set(code, v, v2);
+		int result = set(code, v, v2, v3);
 		n = result == 1 ? 0 : 2;
 		if (n) put16(data, result);
 	}

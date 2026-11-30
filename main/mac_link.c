@@ -3,6 +3,7 @@
  *
  * The Mini Status extension and the Macintosh Mini control panel ask for these
  * through the Mac's modem port (see serial_esp32.cpp) every couple of seconds.
+ * Restart goes through here too, to ask Mac OS first (see mac_link.h).
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -17,6 +18,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -196,4 +198,124 @@ void mac_link_play_chime(int chime)
 	if (chime < 1 || chime > mac_link_chime_count() || playing) return;
 	playing = true;
 	if (xTaskCreatePinnedToCore(play_task, "mac_chime", 12288, (void *)(intptr_t)chime, 2, NULL, 0) != pdPASS) playing = false;
+}
+
+/* ---------------------------------------------------------------- restarting */
+
+#define HEARD_MS 10000	/* Maclock Status asks every 2 s while an application is idle */
+#define ANSWER_US (10 * 1000000LL)	/* how long Mac OS has to take a restart */
+#define AGAIN_US (20 * 1000000LL)	/* pressed again this soon after Mac OS took it: restart at once */
+
+enum { PRESSED = 1, TAKEN = 2, REFUSED = 4, MAC_RESET = 8 };
+enum { IDLE, ASKED, RESTARTING };
+
+static void (*restart_now)(void);
+static TaskHandle_t restarter;
+static volatile int restart_state = IDLE;
+/* The last 'MS' from Maclock Status, in ms (32 bits, so the 68k task and core
+ * 0 never see half of one); heard is false since the Mac started */
+static volatile uint32_t heard_ms;
+static volatile bool heard;
+static volatile bool asked;
+static volatile bool taken;	/* Mac OS took a restart since the Mac started */
+
+static bool can_restart(void)
+{
+	return heard && (uint32_t)(esp_timer_get_time() / 1000) - heard_ms < HEARD_MS;
+}
+
+static void go_now(const char *why)
+{
+	ESP_LOGI(TAG, "restarting: %s", why);
+	restart_now();	/* doesn't return */
+}
+
+static void restart_task(void *arg)
+{
+	int64_t since = 0;
+	for (;;) {
+		TickType_t wait = portMAX_DELAY;
+		if (restart_state != IDLE) {
+			int64_t left = since + (restart_state == ASKED ? ANSWER_US : AGAIN_US) - esp_timer_get_time();
+			wait = left > 0 ? pdMS_TO_TICKS(left / 1000) + 1 : 0;
+		}
+		uint32_t got = 0;
+		xTaskNotifyWait(0, UINT32_MAX, &got, wait);
+		int64_t now = esp_timer_get_time();
+		if (got & MAC_RESET) go_now("Mac OS has shut down");
+		if ((got & REFUSED) && restart_state == ASKED) go_now("Mac OS can't restart");
+		if ((got & TAKEN) && restart_state == ASKED) {
+			ESP_LOGI(TAG, "Mac OS is restarting");
+			restart_state = RESTARTING;
+			taken = true;
+			since = now;
+		}
+		/* Pressed again before Mac OS has answered (a quick second press of the
+		 * button, say): it answers, or the Mini restarts, within 10 s anyway */
+		if ((got & PRESSED) && restart_state != ASKED) {
+			if (restart_state == RESTARTING) go_now("Restart again");
+			if (!can_restart()) go_now("nothing in Mac OS to restart it");
+			ESP_LOGI(TAG, "asking Mac OS to restart");
+			asked = true;
+			restart_state = ASKED;
+			since = now;
+		}
+		if (restart_state == ASKED && now - since >= ANSWER_US) go_now("Mac OS didn't answer");
+		if (restart_state == RESTARTING && now - since >= AGAIN_US) {
+			/* An application's "Save changes?" was cancelled, say, or is still up:
+			 * a restart after it still restarts the Mini (taken) */
+			ESP_LOGI(TAG, "Mac OS hasn't restarted yet; Restart asks it again");
+			restart_state = IDLE;
+		}
+	}
+}
+
+void mac_link_start_restarts(void (*fn)(void))
+{
+	restart_now = fn;
+	xTaskCreatePinnedToCore(restart_task, "restart", 4096, NULL, 5, &restarter, 0);
+}
+
+void mac_link_restart(void)
+{
+	if (restarter) xTaskNotify(restarter, PRESSED, eSetBits);
+	else if (restart_now) restart_now();
+}
+
+int mac_link_restart_mode(void)
+{
+	if (restart_state != IDLE) return MAC_RESTART_BUSY;
+	return can_restart() ? MAC_RESTART_ASKS : MAC_RESTART_NOW;
+}
+
+void mac_link_heard_restarter(void)
+{
+	heard_ms = (uint32_t)(esp_timer_get_time() / 1000);
+	heard = true;
+}
+
+bool mac_link_restart_asked(void)
+{
+	return asked;
+}
+
+void mac_link_restarting(bool ok, int err, int where)
+{
+	if (!asked) return;
+	asked = false;
+	if (!ok) ESP_LOGW(TAG, "Mac OS can't restart: error %d at step %d", err, where);
+	if (restarter) xTaskNotify(restarter, ok ? TAKEN : REFUSED, eSetBits);
+}
+
+/* Called at every Mac start, the first included. After a restart the Mini
+ * asked Mac OS for, the Mini restarts now (chime, a waiting update): hold the
+ * Mac here so it doesn't start Mac OS again meanwhile. Special > Restart on
+ * its own restarts only Mac OS, as before. */
+void mac_link_mac_reset(void)
+{
+	heard = false;
+	asked = false;
+	if ((restart_state == IDLE && !taken) || !restarter) return;
+	xTaskNotify(restarter, MAC_RESET, eSetBits);
+	vTaskSuspend(NULL);
 }

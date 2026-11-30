@@ -11,6 +11,10 @@
  *
  * Its Maclock Setup item opens the control panel (mac/MiniPanel).
  *
+ * When the Mini asks for a restart (its left button, or Restart on its settings
+ * page), this asks the Finder to restart, as Special > Restart does, so each
+ * application quits and can ask to save.
+ *
  * Mac OS has no way for an extension to add a menu bar item, so this does what
  * menu bar clocks did: it patches DrawMenuBar to draw itself after the menu bar,
  * patches MenuSelect to catch clicks on itself, and redraws from the event
@@ -30,6 +34,7 @@
 #include <Traps.h>
 #include <LowMem.h>
 #include <Fonts.h>
+#include <AppleEvents.h>
 #include <Retro68Runtime.h>
 
 #include "../MiniLink.h"
@@ -44,9 +49,14 @@ enum {
 	kPollTicks = 120,	/* how often it asks the Mini */
 	kRetryTicks = 1200,	/* how often after it stopped answering */
 	kHelloTicks = 180,	/* how long the first answer may take: on the Pi a program starts */
+	kFinderTries = 30,	/* events in the Finder to keep asking it to restart */
+	kRestartTicks = 1200,	/* how long a restart waits for the Finder: the Mini's 20 s */
 
 	/* Not in Multiversal Interfaces */
 	kOnSystemDisk = -32768,
+	kFinderSuite = 0x666E6472,	/* 'fndr' */
+	kFinderRestart = 0x72657374,	/* 'rest' */
+	kFinderCreator = 0x4D414353,	/* 'MACS' */
 	kDontCreateFolder = 0,
 	launchNoFileFlags = 0x0800
 };
@@ -90,10 +100,13 @@ static const RGBColor kFaint = {0x9999, 0x9999, 0x9999};
 
 /* ---------------------------------------------------------------- the Mini */
 
+/* Each status request also tells the Mini this can restart Mac OS */
 static Boolean ReadState(void)
 {
 	MiniState s;
-	gAnswering = LinkStatus(kStatusCall, &s, sizeof(s), NULL) == noErr && s.version == kLinkVersion;
+	unsigned short n = 0;
+	gAnswering = LinkAsk(kStatusCall, kCanRestart, 0, 0, &s, sizeof(s), &n, kLinkTicks) == noErr && n &&
+	             s.version == kLinkVersion;
 	if (gAnswering) gState = s;
 	return gAnswering;
 }
@@ -102,17 +115,114 @@ static Boolean ReadState(void)
 pascal OSErr GetFrontProcess(ProcessSerialNumber *psn) M68K_INLINE(0x70FF, 0x2F00, 0x3F3C, 0x0039, 0xA88F);
 
 static Boolean gHasProcessMgr;
+static ProcPtr GetToolTrap(short trap);
+static void SetToolTrap(ProcPtr p, short trap);
 
 /* The event filter runs in background processes too, faceless ones among
  * them with no QuickDraw of their own: only the front application draws or
- * opens the menu. */
+ * opens the menu. The Process Manager starts after the extensions have
+ * loaded, so it's looked for here rather than at start-up. */
 static Boolean InFront(void)
 {
 	ProcessSerialNumber current, front;
 	Boolean same = false;
+	if (!gHasProcessMgr) gHasProcessMgr = GetToolTrap(0xA88F) != GetToolTrap(0xA89F);	/* _OSDispatch, _Unimplemented */
 	if (!gHasProcessMgr) return true;
 	if (GetCurrentProcess(&current) != noErr || GetFrontProcess(&front) != noErr) return false;
 	return SameProcess(&current, &front, &same) == noErr && same;
+}
+
+/* ---------------------------------------------------------------- restarting */
+
+static Boolean gRestartWanted;
+static short gRestartTries;
+static unsigned long gRestartAt;
+static ProcessSerialNumber gFinder;
+
+/* Tell the Mini: restarting or not, and if not, the error and which step had
+ * it, for its log */
+static void RestartAnswer(Boolean ok, OSErr err, short step)
+{
+	short result = 0;
+	unsigned short n = 0;
+	LinkAsk(kRestartingCall, ok, err, step, &result, sizeof(result), &n, kLinkTicks);
+}
+
+static Boolean FindFinder(ProcessSerialNumber *psn)
+{
+	ProcessInfoRec info;
+	Str31 name;
+	FSSpec spec;
+	psn->highLongOfPSN = 0;
+	psn->lowLongOfPSN = kNoProcess;
+	while (GetNextProcess(psn) == noErr) {
+		info = (ProcessInfoRec){0};
+		info.processInfoLength = sizeof(info);
+		info.processName = name;
+		info.processAppSpec = &spec;
+		if (GetProcessInformation(psn, &info) == noErr && info.processSignature == kFinderCreator) return true;
+	}
+	return false;
+}
+
+/* The Finder's Restart, which asks each application to quit, as Special >
+ * Restart does */
+static OSErr SendRestart(void)
+{
+	OSType finder = kFinderCreator;
+	AEAddressDesc target;
+	AppleEvent event, reply = {typeNull, NULL};
+	THz zone = GetZone();
+	OSErr err;
+
+	/* In the system heap, as for the menu: this runs inside the Finder's
+	 * event call */
+	SetZone(LMGetSysZone());
+	err = AECreateDesc(typeApplSignature, &finder, sizeof(finder), &target);
+	if (!err) {
+		err = AECreateAppleEvent(kFinderSuite, kFinderRestart, &target, kAutoGenerateReturnID, kAnyTransactionID, &event);
+		AEDisposeDesc(&target);
+	}
+	if (!err) {
+		err = AESend(&event, &reply, kAENoReply | kAECanInteract, kAENormalPriority, kAEDefaultTimeout, NULL, NULL);
+		AEDisposeDesc(&event);
+	}
+	SetZone(zone);
+	return err;
+}
+
+/* The Mini asked for a restart (its left button, or Restart on its settings
+ * page). Special > Restart is chosen in the Finder, and that matters: asked
+ * from another application, the Finder's Restart stops after the first
+ * application's "Save changes?" whatever the answer, and the next one only
+ * gets "you have already chosen Shut Down or Restart". So bring the Finder
+ * forward and ask it from there (StepRestart). It comes forward at once, or,
+ * with a dialog open, once that's closed; after 20 s the restart is dropped, as
+ * the Mini drops it. The Mini hears now that Mac OS will restart, or that it
+ * can't, and then restarts at once. */
+static void StartRestart(void)
+{
+	OSErr err = procNotFound;
+	if (gHasProcessMgr && FindFinder(&gFinder)) err = SetFrontProcess(&gFinder);	/* nothing happens if it's in front */
+	gRestartWanted = err == noErr;
+	gRestartTries = 0;
+	gRestartAt = TickCount();
+	RestartAnswer(gRestartWanted, err, 1);
+}
+
+/* From the event filter in any application: once the Finder is in front and
+ * it's the Finder's turn */
+static void StepRestart(void)
+{
+	ProcessSerialNumber current, front;
+	Boolean finder = false, inFront = false;
+	if (TickCount() - gRestartAt > kRestartTicks) {
+		gRestartWanted = false;
+		return;
+	}
+	if (GetCurrentProcess(&current) != noErr || SameProcess(&current, &gFinder, &finder) != noErr || !finder) return;
+	if (GetFrontProcess(&front) != noErr || SameProcess(&front, &gFinder, &inFront) != noErr || !inFront) return;
+	if (SendRestart() == noErr || ++gRestartTries >= kFinderTries) gRestartWanted = false;
 }
 
 /* 0 to 3 arcs, by signal strength */
@@ -405,9 +515,6 @@ static Boolean StillDrawn(void)
 
 /* ---------------------------------------------------------------- the menu */
 
-static ProcPtr GetToolTrap(short trap);
-static void SetToolTrap(ProcPtr p, short trap);
-
 static short ChimeCount(void)
 {
 	return gChimeNames[0] < gState.chimeCount ? gChimeNames[0] : gState.chimeCount;
@@ -600,7 +707,14 @@ __attribute__((used)) void GNEHook(void)
 {
 	unsigned long now;
 	Boolean changed = false;
-	if (gBusy || !InFront()) return;
+	if (gBusy) return;
+	/* Before the front check, which StepRestart makes its own way */
+	if (gRestartWanted) {
+		gBusy = true;
+		StepRestart();
+		gBusy = false;
+	}
+	if (!InFront()) return;
 	gBusy = true;
 	if (gPending) {
 		gPending = false;
@@ -613,6 +727,7 @@ __attribute__((used)) void GNEHook(void)
 		gLastPoll = now;
 		changed = ReadState() && (gState.flags != gDrawn.flags || gState.battery != gDrawn.battery ||
 		                          gState.rssi != gDrawn.rssi);
+		if (gAnswering && (gState.flags & kRestartAsked)) StartRestart();	/* again if asked again */
 	}
 	if (changed || now - gLastCheck >= kCheckTicks) {
 		gLastCheck = now;
@@ -695,7 +810,6 @@ void _start(void)
 		SetZone(savedZone);
 		return;
 	}
-	gHasProcessMgr = GetToolTrap(0xA88F) != GetToolTrap(0xA89F);	/* _OSDispatch, _Unimplemented */
 
 	/* Keep this code in memory after the extension's file closes */
 	self = Get1Resource('INIT', 128);

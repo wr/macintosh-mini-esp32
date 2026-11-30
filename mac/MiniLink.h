@@ -18,10 +18,11 @@
  * for a value out of range. The codes:
  *
  *   'MS' status: version (word, 1), flags (word: 1 battery reading, 2
- *        charging, 4 battery made up, 8 Wi-Fi connected, 16 night dimming on),
- *        battery % (word), Wi-Fi signal in dBm (word), chime (word), chime
- *        count (word), network name (Str32, then a pad byte), IP address
- *        (Str15). 62 bytes.
+ *        charging, 4 battery made up, 8 Wi-Fi connected, 16 night dimming on,
+ *        64 restart asked for), battery % (word), Wi-Fi signal in dBm (word),
+ *        chime (word), chime count (word), network name (Str32, then a pad
+ *        byte), IP address (Str15). 62 bytes. p0 1: the asker restarts Mac OS
+ *        when flag 64 asks it to, and says so with 'Mr' (Maclock Status does).
  *   'MC' chimes: count (byte), then each name (Pascal strings), numbered from 1
  *   'MP' settings: version (word, 1), brightness (word, 2-100), flags (word:
  *        16 night dimming on, 32 the time zone has a place, so sunset and
@@ -42,6 +43,12 @@
  *   'Mz' set the time zone: p0 from the 'MZ' list
  *   'Mb' set the brightness: p0 2-100, as if the dial turned (not saved)
  *   'Mp' play a chime now: p0 1 to the count
+ *   'Mr' restarting, the answer to flag 64: p0 1 when Mac OS is restarting
+ *        the normal way (each application quits and can ask to save; with a
+ *        dialog open, once it's closed), 0 when it can't, so the Mini restarts
+ *        at once instead; p1 and p2 the Mac OS error then and where it
+ *        happened, for the Mini's log. Once Mac OS has shut down, the Mini
+ *        restarts itself.
  *
  * Mini software already out there keeps sending these, so a new Mini answers
  * all of them the same way; new things are only ever added. On a Mac that
@@ -68,6 +75,7 @@ enum {
 	kSetZoneCall = 0x4D7A,	/* 'Mz' */
 	kSetBrightnessCall = 0x4D62,	/* 'Mb' */
 	kPlayChimeCall = 0x4D70,	/* 'Mp' */
+	kRestartingCall = 0x4D72,	/* 'Mr' */
 	kLinkVersion = 1,
 
 	kHasBattery = 1,
@@ -75,6 +83,8 @@ enum {
 	kWiFi = 8,
 	kDimOn = 16,
 	kSunKnown = 32,
+	kRestartAsked = 64,	/* in 'MS' flags */
+	kCanRestart = 1,	/* 'MS' p0 */
 
 	kSunset = 24 * 60,
 	kSunrise = 24 * 60 + 1,
