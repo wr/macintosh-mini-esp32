@@ -59,10 +59,10 @@
  *        in order), p1 and p2 two characters each, the first in the high byte.
  *        A 0 character ends the name; the request with it sets the name.
  *        Replies 0, or -50 (paramErr) for a name the Mini can't take (empty,
- *        over 32, characters other than letters, numbers, hyphens and spaces,
- *        or a hyphen at either end): then nothing changes. The Mini cleans it
- *        as its settings page does ("Kitchen Mac" is kitchen-mac); ask 'MN'
- *        for the name it took.
+ *        over 32, characters other than letters, numbers, hyphens, spaces and
+ *        underscores, or a hyphen at either end): then nothing changes. The
+ *        Mini cleans it as its settings page does ("Kitchen Mac" is
+ *        kitchen-mac); ask 'MN' for the name it took.
  *
  * Mini software already out there keeps sending these, so a new Mini answers
  * all of them the same way; new things are only ever added. On a Mac that

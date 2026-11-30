@@ -170,7 +170,7 @@ static int name_len = -1;	/* -1 between names */
 static int set_name(int at, int v2, int v3)
 {
 	if (at == 0) name_len = 0;
-	if (at != name_len) {	/* not the next piece: start again */
+	if (at < 0 || at != name_len) {	/* not the next piece: start again */
 		name_len = -1;
 		return paramErr;
 	}

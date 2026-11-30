@@ -59,7 +59,7 @@ enum {
 	kInactive = 255,
 
 	kWidth = 400,
-	kHeight = 304,
+	kHeight = 314,
 	kLabel = 22,	/* the rows' labels */
 	kRight = 376,	/* the rows' controls end here */
 	kNameMax = 32,	/* the longest name the Mini takes */
@@ -115,7 +115,7 @@ static ControlHandle gGroups[2];
 static TEHandle gName;
 static Rect gNameBox;
 static Boolean gNameKnown, gNameFocus;
-static Str63 gNameNow;
+static Str63 gNameNow, gNameAtFocus;	/* the Mini's, and the field's when it took the focus */
 static MenuHandle gChimeMenu, gFromMenu, gUntilMenu, gZoneMenu, gRegions, gCities[kRegionCount];
 static short gChimeCount;
 static short gFromTimes[52], gFromCount, gUntilTimes[52], gUntilCount;	/* sun, line, 48 half hours, one more */
@@ -513,6 +513,8 @@ static void ShowName(const unsigned char *name)
 {
 	NameBack(true);
 	TESetText((Ptr)name + 1, name[0], gName);
+	TESetSelect(0, 0, gName);
+	TESelView(gName);	/* back to the start, if a long name had scrolled it */
 	TESetSelect(name[0], name[0], gName);
 	NameBack(false);
 	DrawNameBox();
@@ -536,7 +538,7 @@ static void Focus(Boolean on)
 	NameBack(true);
 	if (on) {
 		TEActivate(gName);
-		TESetSelect(0, 32767, gName);
+		TypedName(gNameAtFocus);
 	} else {
 		TEDeactivate(gName);
 	}
@@ -576,22 +578,28 @@ static Boolean ReadName(void)
 /* Return, Enter, Tab or a click elsewhere: the Mini takes the name, cleaned as
  * the settings page cleans it, or the alert says it can't and the old name
  * comes back. tell false (the window going behind, quitting): no alert. */
-static void TakeName(Boolean tell)
+static Boolean TakeName(Boolean tell)
 {
 	Str63 typed;
 	OSErr err;
-	if (!gNameFocus) return;
+	Boolean alerted = false;
+	if (!gNameFocus) return false;
 	TypedName(typed);
-	if (SameBytes(typed, gNameNow, typed[0] + 1)) {
+	/* Not typed in (a rename from the phone meanwhile stays), or the Mini's already */
+	if (SameBytes(typed, gNameAtFocus, typed[0] + 1) || SameBytes(typed, gNameNow, typed[0] + 1)) {
 		Focus(false);
-		return;
+		if (!SameBytes(typed, gNameNow, typed[0] + 1)) ShowName(gNameNow);
+		return false;
 	}
 	err = SendName(typed);
 	Focus(false);
-	if (err == paramErr && tell) StopAlert(kNameAlert, NULL);
-	else if (err && tell) SysBeep(10);
+	if (err == paramErr && tell) {
+		StopAlert(kNameAlert, NULL);
+		alerted = true;
+	} else if (err && tell) SysBeep(10);
 	gNameNow[0] = 0;	/* shows what the Mini took, or the old name back */
 	if (!ReadName()) ShowName(gNameNow);
+	return alerted;
 }
 
 static void NameKey(char c)
@@ -636,7 +644,10 @@ static void EditName(short item)
 		Handle h = NewHandle(0);
 		long off, n = h ? GetScrap(h, 'TEXT', &off) : 0;
 		if (n > 0) {
-			short room = kNameMax - ((**gName).teLength - (end - start));
+			short room = kNameMax - ((**gName).teLength - (end - start)), k;
+			for (k = 0; k < n; k++)	/* one line of plain characters: stop at a Return */
+				if ((unsigned char)(*h)[k] < ' ' || (unsigned char)(*h)[k] > '~') break;
+			n = k;
 			if (n > room) {
 				n = room < 0 ? 0 : room;
 				SysBeep(5);
@@ -692,7 +703,6 @@ static void Enable(ControlHandle c, Boolean on, Boolean draw)
 static void UpdateEnables(Boolean draw)
 {
 	Boolean live = gActive && gHaveState, dim = live && (gSet.flags & kDimOn);
-	short i;
 	Enable(gChime, live, draw);
 	Enable(gPlay, live && gSet.chime > 0, draw);
 	Enable(gZone, live && gZoneCount > 0, draw);
@@ -701,7 +711,7 @@ static void UpdateEnables(Boolean draw)
 	Enable(gFrom, dim, draw);
 	Enable(gUntil, dim, draw);
 	Enable(gLevel, dim, draw);
-	for (i = 0; i < 2; i++) Enable(gGroups[i], gActive, false);	/* drawing one would cover what's inside */
+	Enable(gGroups[0], gActive, false);	/* drawing it would cover what's inside; gGroups[1] is gDim */
 	if (!NameLive() && gNameFocus) {	/* can't be edited now: the Mini's name back */
 		Focus(false);
 		ShowName(gNameNow);
@@ -941,7 +951,7 @@ static void Click(Point where)
 		NameBack(false);
 		return;
 	}
-	TakeName(true);
+	if (TakeName(true)) return;	/* the alert took that click; the mouse is somewhere else now */
 	part = FindControl(where, gWin, &c);
 	if (!part || !gHaveState) return;
 	if (c == gZone) {
@@ -1003,10 +1013,11 @@ static Boolean Poll(void)
 		if (gHaveState) {
 			gHaveState = false;
 			UpdateEnables(true);
-			DrawFooter();
+			InvalRect(&gWin->portRect);	/* the rows' labels grey too */
 		}
 		return false;
 	}
+	if (!gHaveState) InvalRect(&gWin->portRect);	/* back: the labels too */
 	footer = !gHaveState || ((s.flags ^ gState.flags) & kWiFi) || !SameBytes(s.ssid, gState.ssid, sizeof(s.ssid)) ||
 	         !SameBytes(s.ip, gState.ip, sizeof(s.ip)) || !SameBytes(p.software, gSet.software, sizeof(p.software)) ||
 	         !SameBytes(p.update, gSet.update, sizeof(p.update));
