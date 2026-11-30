@@ -41,6 +41,7 @@ static const char *TAG = "disks";
 
 #define SAY(...) snprintf(why, why_size, __VA_ARGS__)
 #define MIN_DISK (400 * 1024)	/* a 400K floppy */
+#define DMA_RESERVE (40 * 1024)	/* on-chip DMA memory a disk coming in leaves for the card's reads and Wi-Fi */
 #define SPARE_MB 16	/* left free on the card */
 
 static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
@@ -605,7 +606,7 @@ static bool begin_in(const char *name, uint64_t size, bool deflated, char *why, 
 	in->size = size;
 	in->deflated = deflated;
 	if (deflated) {
-		in->outer = malloc(sizeof(tinfl_decompressor));
+		in->outer = heap_caps_malloc(sizeof(tinfl_decompressor), MALLOC_CAP_SPIRAM);
 		in->outer_dict = heap_caps_malloc(TINFL_LZ_DICT_SIZE, MALLOC_CAP_SPIRAM);
 		if (!in->outer || !in->outer_dict) {
 			SAY("The Mini ran out of memory.");
@@ -614,9 +615,15 @@ static bool begin_in(const char *name, uint64_t size, bool deflated, char *why, 
 		}
 		tinfl_init(in->outer);
 	}
-	/* Card writes go fastest unbuffered, in big pieces, from on-chip memory (downloads.c) */
+	/* Card writes go fastest unbuffered, in big pieces, from on-chip memory (downloads.c),
+	 * but only while enough of it stays free for everything else that needs it: the
+	 * Mac's own disk reads go through on-chip memory, and so does Wi-Fi. Otherwise
+	 * the buffer is in PSRAM, aligned so the card's DMA still reads it directly
+	 * (as fast for a download, measured: about 1 MB/s either way over Wi-Fi). */
+	size_t spare = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
 	for (in->wbuf_size = 32 * 1024; !in->wbuf && in->wbuf_size >= 8192; in->wbuf_size /= 2)
-		in->wbuf = heap_caps_aligned_alloc(64, in->wbuf_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+		if (spare >= in->wbuf_size + DMA_RESERVE)
+			in->wbuf = heap_caps_aligned_alloc(64, in->wbuf_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
 	if (in->wbuf) in->wbuf_size *= 2;	/* undo the last halving */
 	else in->wbuf = heap_caps_aligned_alloc(64, in->wbuf_size = 32 * 1024, MALLOC_CAP_SPIRAM);
 	if (!in->wbuf) {
@@ -841,7 +848,7 @@ static bool zip_put(const uint8_t *d, size_t n, char *why, size_t why_size)
 			}
 			if (in->zuse) w_start(in->zname, sized ? in->zusize : 0);
 			if (in->zmethod == 8 && (in->zuse || !sized)) {
-				if (!in->inner) in->inner = malloc(sizeof(tinfl_decompressor));
+				if (!in->inner) in->inner = heap_caps_malloc(sizeof(tinfl_decompressor), MALLOC_CAP_SPIRAM);
 				if (!in->inner_dict) in->inner_dict = heap_caps_malloc(TINFL_LZ_DICT_SIZE, MALLOC_CAP_SPIRAM);
 				if (!in->inner || !in->inner_dict) {
 					SAY("The Mini ran out of memory.");
@@ -1018,7 +1025,7 @@ static void url_task(void *arg)
 		disk_job.total = length > 0 ? (uint64_t)length : 0;
 		ok = disks_in_begin(disk_job.name, length > 0 ? (uint64_t)length : 0, false, why, sizeof(why));
 	}
-	uint8_t *buf = ok ? malloc(16384) : NULL;
+	uint8_t *buf = ok ? heap_caps_malloc(16384, MALLOC_CAP_SPIRAM) : NULL;	/* on-chip memory is for the card and Wi-Fi */
 	if (ok && !buf) {
 		snprintf(why, sizeof(why), "The Mini ran out of memory.");
 		ok = false;
@@ -1032,6 +1039,9 @@ static void url_task(void *arg)
 			disks_in_abort();
 		}
 		if (n <= 0) break;
+		/* Decrypting and unzipping can keep core 0 busy for seconds: let the screen,
+		 * the web pages and the idle task (the watchdog watches it) have a turn */
+		vTaskDelay(1);
 		disk_job.done += (uint64_t)n;
 		ok = disks_in_feed(buf, (size_t)n, why, sizeof(why));
 	}
