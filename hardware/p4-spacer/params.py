@@ -16,24 +16,24 @@ screen side, y down).
 
 # --- the gap the post fills ---------------------------------------------------
 
-SCREEN_SOCKET_H = 4.0
-"""The screen's 40-pin socket, from Waveshare's 3D model of the 2.8-inch DPI
-LCD."""
+SCREEN_SOCKET_H = 3.9
+"""The screen's 40-pin socket, measured on a real screen from the back of its
+board (2026-11-30). Waveshare's 3D model of the 2.8-inch DPI LCD says 4.0."""
 J3_PLASTIC = 2.54
 """The interposer's screen header (Liansheng PH-00695): its plastic stands 2.54
 off the board and rests on the screen's socket, its 3 mm pins all the way in.
 From the datasheet, LCSC C2685180."""
 GAP = SCREEN_SOCKET_H + J3_PLASTIC
 """From the back of the screen's board to the interposer's screen-side face:
-6.54."""
+6.44."""
 TAPE = 1.0
 """Double-sided foam mounting tape, about 1 mm thick."""
 
 # --- the part -----------------------------------------------------------------
 
 POST_H = 5.4
-"""About 1.1 less than the gap, so 1.0 to 1.2 mm tape makes a stack of 6.4 to
-6.6 and the foam takes up the difference."""
+"""About 1.0 less than the gap, so 1.0 to 1.2 mm tape makes a stack of 6.4 to
+6.6: about right with 1.0 mm tape, and thicker foam squashes to fit."""
 POST_D = 8.0
 """A round puck, wide enough to stand steady on the tape."""
 CHAMFER = 0.4

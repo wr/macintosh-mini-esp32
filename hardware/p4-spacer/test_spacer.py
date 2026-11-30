@@ -32,7 +32,7 @@ class TestSpacer(unittest.TestCase):
         self.assertAlmostEqual(bb.size.Y, p.POST_D, places=3)
 
     def test_post_and_tape_fill_the_gap(self):
-        self.assertAlmostEqual(p.GAP, 6.54, places=6)
+        self.assertAlmostEqual(p.GAP, 6.44, places=6)
         self.assertLessEqual(abs(p.POST_H + p.TAPE - p.GAP), 0.2)
 
     def test_flat_tape_end_and_chamfered_screen_end(self):
