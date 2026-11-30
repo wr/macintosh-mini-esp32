@@ -32,6 +32,7 @@ typedef struct {
 	int tz;	/* settings_tz_name(tz), or -1 when none is set */
 	bool tz_has_place;	/* so sunset and sunrise are known */
 	int sunset, sunrise;	/* tonight's and tomorrow's, minutes after midnight, or -1 */
+	char hostname[64];	/* the Mini's name on the network: hostname.local */
 } mac_link_state_t;
 
 void mac_link_start(void);
@@ -44,6 +45,7 @@ void mac_link_set_dim_times(int from, int until);	/* from may be DIM_SUNSET, unt
 void mac_link_set_dim_level(int level);
 void mac_link_set_tz(int tz);
 void mac_link_play_chime(int chime);	/* downloads it first if it isn't on the card */
+bool mac_link_set_name(const char *typed);	/* cleaned as the settings page does; false if it can't be used */
 
 /* Restart (the left button, the settings page) asks Mac OS first when Maclock
  * Status can restart it (flag 64 and 'Mr' in mac/MiniLink.h), so each

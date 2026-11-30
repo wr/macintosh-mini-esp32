@@ -550,7 +550,6 @@ static esp_err_t all_set_page(httpd_req_t *req)
 }
 
 static bool on_hotspot(httpd_req_t *req);
-static void setup_web_name(const char *name);
 
 static esp_err_t joined_page(httpd_req_t *req)
 {
@@ -872,7 +871,7 @@ static esp_err_t on_play(httpd_req_t *req)
 }
 
 /* The Mini's name changed: answer to it now, and tell the router at the next lease */
-static void setup_web_name(const char *name)
+void setup_web_name(const char *name)
 {
 	mdns_hostname_set(name);
 	net_set_hostname(name);
