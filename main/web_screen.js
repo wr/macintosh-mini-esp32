@@ -366,11 +366,11 @@
     e.appendChild(document.createTextNode(parts[0]));
     if (parts[1]) e.appendChild(el("span", "muted", "\u00b7 " + parts[1]));
   }
-  function meter(id, pair) {
-    var e = $(id), free = pair[0], total = pair[1];
+  function meter(id, pair) {	// "<b>3.9 MB</b> free of 32 MB", and how full its bar is
+    var e = $(id), free = pair[0], total = pair[1], bar = $(id + "-bar");
     e.textContent = "";
     if (total) { e.appendChild(el("b", "", size(free))); e.appendChild(document.createTextNode(" free of " + size(total))); }
-    $(id + "-bar").style.width = total ? ((total - free) / total * 100).toFixed(1) + "%" : "0";
+    if (bar) bar.style.width = total ? ((total - free) / total * 100).toFixed(1) + "%" : "0";
   }
   var SIGNAL = ["", "Weak", "Fair", "Good", "Excellent"];
   function aboutFill() {
@@ -378,7 +378,7 @@
     asking = true;
     return fetch("/about.json", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (j) {
       $("a-up").textContent = upFor(j.up);
-      fill("a-mac", j.ram ? ["680" + j.cpu + "0, " + size(j.ram), j.mips ? j.mips.toFixed(1) + " MIPS" : ""] : ["Starting up"]);
+      $("a-cpu").textContent = j.cpu ? "680" + j.cpu + "0" : "Starting up";
       var w = j.wifi, e = $("a-wifi");
       if (w) {
         fill("a-wifi", [w.ssid, w.ip]);
@@ -389,8 +389,15 @@
         for (var b = 1; b <= 4; b++) sig.appendChild(el("i", b > bars ? "off" : "")).style.height = (2 + 2 * b) + "px";
         e.insertBefore(sig, e.firstChild);
       } else fill("a-wifi", ["Not connected"]);
+      // The memory chip: the Mac's RAM, the Mini's own share (the screen, the ROM,
+      // Wi-Fi, the web pages), and what's free
+      var free = j.mem[0], chip = j.mem[1], mac = j.ram, mini = Math.max(chip - mac - free, 0);
       meter("a-mem", j.mem);
-      meter("a-fast", j.fast);
+      $("a-mem-mac").style.width = (mac / chip * 100).toFixed(1) + "%";
+      $("a-mem-mini").style.width = (mini / chip * 100).toFixed(1) + "%";
+      $("a-mac").textContent = size(mac);
+      $("a-mini").textContent = size(mini);
+      $("a-free").textContent = size(free);
       meter("a-sd", j.sd);
       $("a-ver").textContent = "Version " + j.version + " \u00b7 Wi-Fi radio " + j.radio;
     }).catch(function () {}).then(function () { asking = false; });

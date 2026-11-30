@@ -34,6 +34,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_psram.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -491,11 +492,14 @@ static esp_err_t mac_page(httpd_req_t *req, const char *note, const char *bad_na
 	        "<div class=\"acts\"><button id=\"no\" type=\"button\">Cancel</button><button id=\"yes\" class=\"dflt\" type=\"button\" autofocus>Restart</button></div></dialog>"
 	        /* About This Mini: web_screen.js fills it from /about.json while it's open */
 	        "<dialog id=\"aboutd\" class=\"about\" aria-labelledby=\"abt\"><div class=\"bar\"><h1 id=\"abt\">About This Mini</h1></div><div class=\"body\">"
-	        "<div class=\"grp\"><div class=\"r\"><span>Up for</span><span class=\"v\" id=\"a-up\"></span></div>"
-	        "<div class=\"r\"><span>The Mac</span><span class=\"v\" id=\"a-mac\"></span></div>"
+	        "<div class=\"grp\"><div class=\"r\"><span>Uptime</span><span class=\"v\" id=\"a-up\"></span></div>"
+	        "<div class=\"r\"><span>Processor</span><span class=\"v\" id=\"a-cpu\"></span></div>"
 	        "<div class=\"r\"><span>Wi-Fi</span><span class=\"v\" id=\"a-wifi\"></span></div></div>"
-	        "<div class=\"meter\"><div class=\"t\"><span>Memory</span><span id=\"a-mem\"></span></div><div class=\"mbar\"><i id=\"a-mem-bar\"></i></div></div>"
-	        "<div class=\"meter\"><div class=\"t\"><span>Fast memory, on the chip</span><span id=\"a-fast\"></span></div><div class=\"mbar\"><i id=\"a-fast-bar\"></i></div></div>"
+	        /* the memory chip in three: the Mac's, the Mini's own, free */
+	        "<div class=\"meter\"><div class=\"t\"><span>Memory</span><span id=\"a-mem\"></span></div>"
+	        "<div class=\"mbar split\"><i id=\"a-mem-mac\" class=\"mac\"></i><i id=\"a-mem-mini\" class=\"mini\"></i></div>"
+	        "<div class=\"legend\"><span class=\"mac\">Mac <b id=\"a-mac\"></b></span><span class=\"mini\">Mini <b id=\"a-mini\"></b></span>"
+	        "<span class=\"free\">Free <b id=\"a-free\"></b></span></div></div>"
 	        "<div class=\"meter\"><div class=\"t\"><span>SD card</span><span id=\"a-sd\"></span></div><div class=\"mbar\"><i id=\"a-sd-bar\"></i></div></div>"
 	        "<div class=\"foot\"><span class=\"muted\" id=\"a-ver\"></span><button id=\"aok\" class=\"dflt\" type=\"button\" autofocus>OK</button></div>"
 	        "</div></dialog>"
@@ -779,22 +783,20 @@ static esp_err_t on_settings(httpd_req_t *req)
 	return settings_page(req, false, note, bad_name);
 }
 
-/* About This Mini, for web_screen.js: sizes in bytes, the signal in dBm */
+/* About This Mini, for web_screen.js: sizes in bytes, the signal in dBm.
+ * mem: the memory chip's free space and size; the Mac's RAM is part of it */
 static esp_err_t on_about(httpd_req_t *req)
 {
 	static char radio[24];
 	if (!radio[0] || strcmp(radio, "unknown") == 0) net_radio_version(radio, sizeof(radio));
 	int cpu;
 	uint32_t ram;
-	float mips;
-	mac_about(&cpu, &ram, &mips);
+	mac_about(&cpu, &ram);
 	page_t b;
 	page_alloc(&b);
-	put(&b, "{\"up\":%lld,\"cpu\":%d,\"ram\":%lu,\"mips\":%.1f,"
-	        "\"mem\":[%u,%u],\"fast\":[%u,%u],\"sd\":[%llu,%llu],\"version\":",
-	    (long long)(esp_timer_get_time() / 1000000), cpu, (unsigned long)ram, mips,
-	    (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
-	    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_total_size(MALLOC_CAP_INTERNAL),
+	put(&b, "{\"up\":%lld,\"cpu\":%d,\"ram\":%lu,\"mem\":[%u,%u],\"sd\":[%llu,%llu],\"version\":",
+	    (long long)(esp_timer_get_time() / 1000000), cpu, (unsigned long)ram,
+	    (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)esp_psram_get_size(),
 	    (unsigned long long)board_card_free_mb() << 20, (unsigned long long)board_card_size_mb() << 20);
 	put_json(&b, update_version());
 	put(&b, ",\"radio\":");

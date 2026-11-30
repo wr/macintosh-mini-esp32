@@ -121,7 +121,6 @@ void cpu_do_check_ticks(void)
 }
 
 static uint8 last_xpram[XPRAM_SIZE];
-static volatile float mips_avg;	/* over the last 10 s, for About This Mini */
 
 static void one_second(void)
 {
@@ -142,7 +141,6 @@ static void one_second(void)
 		ESP_LOGI(TAG, "68k: %.1f MIPS average, %.1f MIPS flat out (%lu cycles per instruction); disk: %lu reads, %lu KB, %lu ms",
 		         (b - last_blocks) * 65536.0 / 10e6, 400.0 * 65536 / best, (unsigned long)(best / 65536),
 		         (unsigned long)(disk_reads - lr), (unsigned long)(disk_read_kb - lk), (unsigned long)((disk_read_us - lu) / 1000));
-		mips_avg = (b - last_blocks) * 65536.0f / 10e6f;
 		lr = disk_reads; lk = disk_read_kb; lu = disk_read_us;
 		last_blocks = b;
 	}
@@ -202,11 +200,10 @@ static volatile bool mac_started;
 bool mac_started_flag(void) { return mac_started; }
 extern "C" bool mac_running(void) { return mac_started; }
 
-extern "C" void mac_about(int *cpu, uint32_t *ram, float *mips)
+extern "C" void mac_about(int *cpu, uint32_t *ram)
 {
 	*cpu = mac_started ? CPUType : 0;
 	*ram = mac_started ? RAMSize : 0;
-	*mips = mac_started ? mips_avg : 0;
 }
 
 /* The 68k checks for a pause every 65536 instructions, about 20 ms. Between
