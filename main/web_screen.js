@@ -392,7 +392,7 @@
     if (parts[1]) e.appendChild(el("span", "muted", "\u00b7 " + parts[1]));
   }
   // A meter's text and how full its bar is: "<b>28.8 GB</b> free of 29.7 GB",
-  // "<b>9.6 MB</b> used of 24 MB", "<b>18%</b> busy"; with no bar, only the words
+  // "<b>9.6 MB</b> used of 24 MB", "<b>18%</b>"; with no bar, only the words
   function meter(id, bold, rest, full) {
     var e = $(id), bar = $(id + "-bar");
     e.textContent = "";
@@ -413,12 +413,12 @@
       // Mac OS: the 68k and its memory, inside the emulator
       var mac = j.mac;
       $("a-cpu").textContent = mac.cpu ? "\u00b7 680" + mac.cpu + "0" : "";
-      if (mac.cpu) meter("a-mbusy", mac.busy + "%", " busy", mac.busy);
+      if (mac.cpu) meter("a-mbusy", mac.busy + "%", "", mac.busy);
       else meter("a-mbusy", "", "Starting up");
       if (typeof mac.mem === "string") meter("a-mmem", "", MAC_MEM[mac.mem] || "");
       else used("a-mmem", mac.mem);
       // The ESP32: the other core, its own memory, the card
-      meter("a-ebusy", j.esp.busy + "%", " busy", j.esp.busy);
+      meter("a-ebusy", j.esp.busy + "%", "", j.esp.busy);
       used("a-emem", j.esp.mem);
       meter("a-sd", size(j.sd[0]), " free of " + size(j.sd[1]), j.sd[1] ? (j.sd[1] - j.sd[0]) / j.sd[1] * 100 : 0);
       $("a-up").textContent = upFor(j.up);
