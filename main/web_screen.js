@@ -155,7 +155,7 @@
       else if (m.data.slice(0, 8) === "restart ") {
         restart = m.data.slice(8);
         show(shown);
-        if (ask.open) restartText();
+        if (ask.open) asking();
         document.dispatchEvent(new CustomEvent("minirestart", { detail: restart }));	// the Disks window follows it too
       }
       else state(m.data);
@@ -328,12 +328,12 @@
 
   // ------------------------------------------------------------ buttons
   // The open dialog changes with what Restart does, so it never promises what won't happen
-  function restartText() {
+  function asking() {
     var a = ASK[restart] || ASK.now;
     ask.querySelector("p").textContent = a[0];
     $("yes").textContent = a[1];
   }
-  $("restart").addEventListener("click", function () { restartText(); ask.showModal(); });
+  $("restart").addEventListener("click", function () { asking(); ask.showModal(); });
   $("no").addEventListener("click", function () { ask.close(); });
   $("yes").addEventListener("click", function () {
     ask.close();
