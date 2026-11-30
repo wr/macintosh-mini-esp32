@@ -8,8 +8,8 @@
  *   POST /disks/link          url=…: download a disk from a link
  *   POST /disks/ours          download our Mac OS 8.1 disk again
  *   POST /disks/restart       [file=…]: start up from that disk; restarts
- *   POST /disks/delete        file=…: delete it at the next start; restarts.
- *                             With undo=1, not after all (no restart)
+ *   POST /disks/delete        file=…: delete it when the Mac next restarts;
+ *                             with undo=1, not after all
  *   GET  /disks/copy?file=…   the disk, gzip-encoded; the Mac pauses meanwhile
  *
  * An upload comes in pieces of about 1 MB, so the page never holds more than
@@ -21,8 +21,8 @@
  * own tasks, so the screen keeps streaming meanwhile.
  *
  * Restarting asks Mac OS first (mac_link.h), so applications can ask to save.
- * A disk to delete is only marked until the Mini starts again: Mac OS keeps
- * it open until then, and a "Save changes?" cancelled leaves Mac OS running.
+ * A disk to delete is only marked until the Mini starts again, since Mac OS
+ * keeps it open until then; the owner restarts once for any number of them.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -424,11 +424,8 @@ static esp_err_t on_delete(httpd_req_t *req)
 		return reply(req, NULL, NULL);
 	}
 	if (boots && !others) return reply(req, "That's the only disk that can start up your Mac.", NULL);
-	if (disk_job.state == JOB_RUNNING) return reply(req, "Wait until the disk that's coming in is done.", NULL);
 	if (!disks_mark(file, true)) return reply(req, "The Mini couldn't write to its SD card.", NULL);
-	reply(req, NULL, NULL);
-	xTaskCreatePinnedToCore(restart_task, "delete", 4096, NULL, 5, NULL, 0);
-	return ESP_OK;
+	return reply(req, NULL, NULL);
 }
 
 /* ---------------------------------------------------------------- copies */

@@ -276,11 +276,16 @@ var MiniDisks = (function () {
       if (error) h += '<div class="err">' + esc(error) + "</div>";
       var a = added && find(added);
       if (a) h += '<div class="note"><span>' + esc(a.name) + ' is in. Restart your Mac to see it.</span>' +
-        '<button id="drestart" type="button">Restart</button></div>';
+        '<button class="drestart" type="button">Restart</button></div>';
+      // Deleting waits for a restart, so several disks go in one
+      var gone = data.disks.filter(function (d) { return d.marked; });
+      if (gone.length) h += '<div class="note"><span>Restart your Mac to finish deleting ' +
+        (gone.length === 1 ? esc(gone[0].name) : gone.length + " disks") + '.</span>' +
+        '<button class="drestart" type="button">Restart</button></div>';
       if (busy) h += jobBlock(job);
       h += '<div class="well dl">';
       data.disks.forEach(function (d, i) {
-        var tag = d.marked ? '<span class="tag del">Deleted at Restart</span>' : d.startup ? '<span class="tag">Startup</span>' : "";
+        var tag = d.marked ? '<span class="tag del">Restart required</span>' : d.startup ? '<span class="tag">Startup</span>' : "";
         h += '<div class="dr' + (d.marked ? " gone" : "") + '">' + ICON + '<span class="nm"><span class="nl"><span class="n">' +
           esc(d.name) + "</span>" + tag + '</span><span class="z">' + size(d.size) + "</span></span>" +
           (busy ? "" : '<button class="dots" type="button" data-i="' + i + '" aria-haspopup="menu" aria-label="' +
@@ -299,8 +304,7 @@ var MiniDisks = (function () {
           else openMenu(b.parentNode, d);
         };
       });
-      var rs = body.querySelector("#drestart");
-      if (rs) rs.onclick = function () { restart(""); };
+      body.querySelectorAll(".drestart").forEach(function (b) { b.onclick = function () { restart(""); }; });
       var addb = body.querySelector("#daddb");
       if (addb) addb.onclick = function () {
         error = "";
@@ -345,16 +349,14 @@ var MiniDisks = (function () {
           a.remove();
           setTimeout(refresh, 1500);
         });
-      else if (what === "delete")
-        confirm(function () {	// says what's lost only when Mac OS can't ask to save first
-          return "Delete " + quoted(d.name) + " from the SD card? This can’t be undone." +
-            (how === "asks" ? "" : " " + unsaved());
-        }, "Delete and Restart", function () {
-          post("/disks/delete", { file: d.file }).then(function (j) {
-            if (j.error) { error = j.error; draw(); return; }
-            going();
-          }, failed);
-        }, true);
+      else if (what === "delete")	// marked now, deleted when the Mac restarts
+        confirm(function () { return "Delete " + quoted(d.name) + " from the SD card? This can’t be undone."; }, "Delete",
+          function () {
+            post("/disks/delete", { file: d.file }).then(function (j) {
+              if (j.error) error = j.error;
+              refresh();
+            }, failed);
+          }, true);
       else if (what === "undo")	// at once: nothing is lost by it
         post("/disks/delete", { file: d.file, undo: 1 }).then(function (j) {
           if (j.error) error = j.error;
