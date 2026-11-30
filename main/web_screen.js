@@ -30,7 +30,10 @@
   };
 
   if (touch) document.body.classList.add("coarse");
-  if (touch) cmd.textContent = "⌘";
+  if (touch) {	// the ⌘ alone, to keep the row short
+    cmd.setAttribute("aria-label", "Command");
+    cmd.querySelector("span").hidden = true;
+  }
   if (!(document.fullscreenEnabled || document.webkitFullscreenEnabled)) fsb.hidden = true;
 
   // ------------------------------------------------------------ size

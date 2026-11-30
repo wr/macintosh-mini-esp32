@@ -470,6 +470,10 @@ static esp_err_t settings_page(httpd_req_t *req, bool starting, const char *note
 extern const char web_screen_js[] asm("_binary_web_screen_js_start");
 extern const char web_screen_css[] asm("_binary_web_screen_css_start");
 
+/* A 16 x 16 line icon in the text's colour; each button adds its strokes and </svg> */
+#define ICON "<svg viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" " \
+	"stroke-linejoin=\"round\" aria-hidden=\"true\">"
+
 static esp_err_t mac_page(httpd_req_t *req, const char *note, const char *bad_name)
 {
 	page_t b;
@@ -480,9 +484,15 @@ static esp_err_t mac_page(httpd_req_t *req, const char *note, const char *bad_na
 	        "<div id=\"desk\"><div id=\"mac\"><div class=\"bezel\">"
 	        "<div id=\"shot\"><canvas id=\"scr\" width=\"640\" height=\"480\" tabindex=\"0\" aria-label=\"The Mac's screen\"></canvas>"
 	        "<div id=\"pill\"></div></div><div class=\"chin\"><span>Macintosh Mini</span><i></i></div></div>"
-	        "<div class=\"tools\"><button id=\"restart\" type=\"button\">Restart</button>"
-	        "<button id=\"cmd\" type=\"button\">&#8984; Command</button><button id=\"fs\" type=\"button\">Full Screen</button>"
-	        "<button id=\"kb\" type=\"button\">Keyboard</button><button id=\"about\" type=\"button\">System Stats</button></div></div>"
+	        /* The buttons under the screen, each with a line icon drawn for this page */
+	        "<div class=\"tools\"><button id=\"restart\" type=\"button\">" ICON "<path d=\"M13.2 8.6A5.3 5.3 0 1 1 11.6 4\"/><path d=\"M12.2 1.6v2.9H9.3\"/></svg>"
+	        "<span>Restart</span></button><button id=\"cmd\" type=\"button\">" ICON
+	        "<path d=\"M6 6V4.3A1.8 1.8 0 1 0 4.3 6H11.7A1.8 1.8 0 1 0 10 4.3V11.7A1.8 1.8 0 1 0 11.7 10H4.3A1.8 1.8 0 1 0 6 11.7Z\"/></svg>"
+	        "<span>Command</span></button><button id=\"fs\" type=\"button\">" ICON "<path d=\"M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10\"/></svg>"
+	        "<span>Full Screen</span></button><button id=\"kb\" type=\"button\">" ICON
+	        "<rect x=\"1.5\" y=\"4\" width=\"13\" height=\"8.5\" rx=\"1.5\"/><path d=\"M4.5 7h.01M7 7h.01M9.5 7h.01M12 7h.01M5 9.8h6\"/></svg>"
+	        "<span>Keyboard</span></button><button id=\"about\" type=\"button\">" ICON "<path d=\"M3 13.5V9M8 13.5V3M13 13.5V6.5\"/></svg>"
+	        "<span>System Stats</span></button></div></div>"
 	        "<div id=\"right\"><div class=\"win\" id=\"set\"><div class=\"bar\"><h1>Settings</h1></div><div class=\"body\">",
 	    STYLE, web_screen_css);
 	put_settings(&b, false, false, note, bad_name);
