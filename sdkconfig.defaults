@@ -81,6 +81,13 @@ CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768
 # while a download keeps a full TCP window in flight
 CONFIG_MBEDTLS_HARDWARE_AES=n
 
+# Sockets: 16 for browsers and 3 for the web server itself (setup_web.c), the
+# rest for the Mac's network (AppleTalk; slirp, one for each connection Mac OS
+# makes), downloads, updates and the hotspot's name server. lwIP's 10 ran out
+# with a few pages open: the pages stopped loading and downloads couldn't connect.
+CONFIG_LWIP_MAX_SOCKETS=32
+CONFIG_LWIP_MAX_ACTIVE_TCP=32
+
 # slirp (the Mac's internet) asks FIONREAD how big a waiting UDP packet is;
 # lwIP only answers that with SO_RCVBUF support
 CONFIG_LWIP_SO_RCVBUF=y

@@ -369,8 +369,13 @@ static void send_in_server(void *arg)
 		FD_SET(job.fd, &w);
 		struct timeval now = {0, 0};
 		if (select(job.fd + 1, NULL, &w, NULL, &now) <= 0) job.result = BUSY;
-		else if (httpd_ws_send_frame_async(server, job.fd, &job.frame) == ESP_OK) job.result = SENT;
-		else {
+		else if (httpd_ws_send_frame_async(server, job.fd, &job.frame) == ESP_OK) {
+			job.result = SENT;
+			/* When browsers want more connections than the server keeps, it
+			 * closes the one used longest ago (setup_web.c): a page's live
+			 * screen counts as used, so an idle connection goes first */
+			httpd_sess_update_lru_counter(server, job.fd);
+		} else {
 			job.result = GONE;
 			httpd_sess_trigger_close(server, job.fd);
 		}
