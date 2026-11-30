@@ -32,6 +32,7 @@
 #include <Devices.h>
 #include <Processes.h>
 #include <Traps.h>
+#include <Gestalt.h>
 #include <LowMem.h>
 #include <Fonts.h>
 #include <AppleEvents.h>
@@ -100,12 +101,23 @@ static const RGBColor kFaint = {0x9999, 0x9999, 0x9999};
 
 /* ---------------------------------------------------------------- the Mini */
 
-/* Each status request also tells the Mini this can restart Mac OS */
+static Boolean gHasProcessMgr;
+
+/* Each status request also tells the Mini this can restart Mac OS, and how
+ * much of Mac OS's memory is in use (all of it and what's free, in 64 KB
+ * units). Only with the Process Manager running: before, there are no
+ * applications' memory to count. */
 static Boolean ReadState(void)
 {
 	MiniState s;
 	unsigned short n = 0;
-	gAnswering = LinkAsk(kStatusCall, kCanRestart, 0, 0, &s, sizeof(s), &n, kLinkTicks) == noErr && n &&
+	short all = 0, free = 0;
+	long ram;
+	if (gHasProcessMgr && Gestalt(gestaltPhysicalRAMSize, &ram) == noErr) {
+		all = (short)(ram >> kMemoryUnit);
+		free = (short)(TempFreeMem() >> kMemoryUnit);
+	}
+	gAnswering = LinkAsk(kStatusCall, kCanRestart, all, free, &s, sizeof(s), &n, kLinkTicks) == noErr && n &&
 	             s.version == kLinkVersion;
 	if (gAnswering) gState = s;
 	return gAnswering;
@@ -114,7 +126,6 @@ static Boolean ReadState(void)
 /* GetFrontProcess isn't in Multiversal Interfaces */
 pascal OSErr GetFrontProcess(ProcessSerialNumber *psn) M68K_INLINE(0x70FF, 0x2F00, 0x3F3C, 0x0039, 0xA88F);
 
-static Boolean gHasProcessMgr;
 static ProcPtr GetToolTrap(short trap);
 static void SetToolTrap(ProcPtr p, short trap);
 

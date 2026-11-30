@@ -12,6 +12,7 @@
 
 prefs_desc platform_prefs_items[] = {
 	{"tzoffset", TYPE_INT32, false, "seconds added to UTC for the Mac's clock"},
+	{"idlewait", TYPE_BOOLEAN, false, "sleep when idle"},
 	{NULL, TYPE_END, false, NULL}
 };
 
@@ -49,6 +50,7 @@ void AddPlatformPrefsDefaults(void)
 	PrefsReplaceBool("nosound", false);
 	PrefsReplaceBool("nocdrom", true);
 	PrefsReplaceInt32("tzoffset", 0);
+	PrefsReplaceBool("idlewait", true);	/* the 68k sleeps while Mac OS is idle (timer_esp32.cpp) */
 	PrefsReplaceBool("udptunnel", true);	/* AppleTalk over Wi-Fi, as on the Pi build */
 	PrefsReplaceInt32("udpport", 6066);
 	PrefsReplaceBool("udpappletalkonly", true);	/* and the internet through slirp (ether_esp32.cpp) */
