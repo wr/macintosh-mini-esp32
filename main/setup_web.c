@@ -118,7 +118,7 @@ static void page_start(page_t *b, const char *title, const char *head_extra)
 	page_alloc(b);
 	put(b, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
 	       "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-	       "<meta name=\"color-scheme\" content=\"light\">%s<title>", head_extra ? head_extra : "");
+	       "<meta name=\"color-scheme\" content=\"light\"><link rel=\"icon\" type=\"image/png\" href=\"/favicon.png\">%s<title>", head_extra ? head_extra : "");
 	put_esc(b, title);
 	put(b, "</title><style>%s</style></head><body><div class=\"win\"><div class=\"bar\"><h1>", STYLE);
 	put_esc(b, title);
@@ -480,7 +480,7 @@ static esp_err_t mac_page(httpd_req_t *req, const char *note, const char *bad_na
 	page_alloc(&b);
 	put(&b, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
 	        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-	        "<meta name=\"color-scheme\" content=\"light\"><title>Macintosh Mini</title><style>%s%s</style></head><body>"
+	        "<meta name=\"color-scheme\" content=\"light\"><link rel=\"icon\" type=\"image/png\" href=\"/favicon.png\"><title>Macintosh Mini</title><style>%s%s</style></head><body>"
 	        "<div id=\"desk\"><div id=\"mac\"><div class=\"bezel\">"
 	        "<div id=\"shot\"><canvas id=\"scr\" width=\"640\" height=\"480\" tabindex=\"0\" aria-label=\"The Mac's screen\"></canvas>"
 	        "<div id=\"pill\"></div></div><div class=\"chin\"><span>Macintosh Mini</span><i></i></div></div>"
@@ -845,6 +845,17 @@ static esp_err_t on_about(httpd_req_t *req)
 	return err;
 }
 
+/* The pages' icon (favicon.png, embedded): a compact Mac */
+extern const uint8_t favicon_png_start[] asm("_binary_favicon_png_start");
+extern const uint8_t favicon_png_end[] asm("_binary_favicon_png_end");
+
+static esp_err_t on_favicon(httpd_req_t *req)
+{
+	httpd_resp_set_type(req, "image/png");
+	httpd_resp_set_hdr(req, "Cache-Control", "max-age=86400");
+	return httpd_resp_send(req, (const char *)favicon_png_start, favicon_png_end - favicon_png_start);
+}
+
 static esp_err_t on_play(httpd_req_t *req)
 {
 	char *body = read_body(req, 512, NULL);
@@ -895,6 +906,7 @@ void setup_web_start(void)
 		{.uri = "/settings", .method = HTTP_POST, .handler = on_settings},
 		{.uri = "/play", .method = HTTP_POST, .handler = on_play},
 		{.uri = "/about.json", .method = HTTP_GET, .handler = on_about},
+		{.uri = "/favicon.png", .method = HTTP_GET, .handler = on_favicon},
 		{.uri = "/*", .method = HTTP_GET, .handler = on_get},
 	};
 	for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) httpd_register_uri_handler(server, &uris[i]);
