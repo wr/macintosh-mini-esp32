@@ -20,7 +20,7 @@ bool mac_pause(void);
 void mac_resume(void);	/* carry on where it was */
 bool mac_running(void);	/* the Mac has started */
 
-/* For About This Mini: the 680x0 (2 to 4) and the Mac's RAM in bytes; 0
+/* For System Stats: the 680x0 (2 to 4) and the Mac's RAM in bytes; 0
  * until the Mac has started */
 void mac_about(int *cpu, uint32_t *ram);
 

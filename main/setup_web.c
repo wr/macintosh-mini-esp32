@@ -400,7 +400,7 @@ extern const char web_settings_js[] asm("_binary_web_settings_js_start");
  * control panel, the second titled by its checkbox. Starting: during setup,
  * where saving goes on to the next page; otherwise it saves in place
  * (web_settings.js). version: the Mini's version beside Save (the Mac's page
- * has it in About This Mini instead). How the last save went is a toast;
+ * has it in System Stats instead). How the last save went is a toast;
  * bad_name is a name that wasn't taken, shown again to be put right. */
 static void put_settings(page_t *b, bool starting, bool version, const char *note, const char *bad_name)
 {
@@ -480,7 +480,7 @@ static esp_err_t mac_page(httpd_req_t *req, const char *note, const char *bad_na
 	        "<div id=\"pill\"></div></div><div class=\"chin\"><span>Macintosh Mini</span><i></i></div></div>"
 	        "<div class=\"tools\"><button id=\"restart\" type=\"button\">Restart</button>"
 	        "<button id=\"cmd\" type=\"button\">&#8984; Command</button><button id=\"fs\" type=\"button\">Full Screen</button>"
-	        "<button id=\"kb\" type=\"button\">Keyboard</button><button id=\"about\" type=\"button\">About This Mini&hellip;</button></div></div>"
+	        "<button id=\"kb\" type=\"button\">Keyboard</button><button id=\"about\" type=\"button\">System Stats</button></div></div>"
 	        "<div id=\"right\"><div class=\"win\" id=\"set\"><div class=\"bar\"><h1>Settings</h1></div><div class=\"body\">",
 	    STYLE, web_screen_css);
 	put_settings(&b, false, false, note, bad_name);
@@ -490,8 +490,8 @@ static esp_err_t mac_page(httpd_req_t *req, const char *note, const char *bad_na
 	        "<textarea id=\"clipin\" aria-hidden=\"true\" tabindex=\"-1\"></textarea>"
 	        "<dialog id=\"ask\"><p>Restart your Mac? Anything not saved will be lost.</p>"
 	        "<div class=\"acts\"><button id=\"no\" type=\"button\">Cancel</button><button id=\"yes\" class=\"dflt\" type=\"button\" autofocus>Restart</button></div></dialog>"
-	        /* About This Mini: web_screen.js fills it from /about.json while it's open */
-	        "<dialog id=\"aboutd\" class=\"about\" aria-labelledby=\"abt\"><div class=\"bar\"><h1 id=\"abt\">About This Mini</h1></div><div class=\"body\">"
+	        /* System Stats: web_screen.js fills it from /about.json while it's open */
+	        "<dialog id=\"aboutd\" class=\"about\" aria-labelledby=\"abt\"><div class=\"bar\"><h1 id=\"abt\">System Stats</h1></div><div class=\"body\">"
 	        "<div class=\"grp\"><div class=\"r\"><span>Uptime</span><span class=\"v\" id=\"a-up\"></span></div>"
 	        "<div class=\"r\"><span>Processor</span><span class=\"v\" id=\"a-cpu\"></span></div>"
 	        "<div class=\"r\"><span>Wi-Fi</span><span class=\"v\" id=\"a-wifi\"></span></div></div>"
@@ -783,7 +783,7 @@ static esp_err_t on_settings(httpd_req_t *req)
 	return settings_page(req, false, note, bad_name);
 }
 
-/* About This Mini, for web_screen.js: sizes in bytes, the signal in dBm.
+/* System Stats, for web_screen.js: sizes in bytes, the signal in dBm.
  * mem: the memory chip's free space and size; the Mac's RAM is part of it */
 static esp_err_t on_about(httpd_req_t *req)
 {
