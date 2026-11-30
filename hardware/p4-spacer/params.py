@@ -45,12 +45,12 @@ The bed end stays flat for the tape."""
 CENTRE_X = 144.87
 """Straight under J4's pin 1, the square pad at the right-hand end of the top
 header."""
-J4_PAD_EDGE_Y = 57.745
-"""The lower edge of J4's lower row of pads (centres at 56.895, pads 1.7 wide)."""
-LABEL_TOP_Y = 72.07
+J4_PAD_EDGE_Y = 62.925
+"""The lower edge of J4's lower row of pads (centres at 62.075, pads 1.7 wide)."""
+LABEL_TOP_Y = 77.25
 """The top of the white THIS SIDE FACING SCREEN label."""
 CENTRE_Y = (J4_PAD_EDGE_Y + LABEL_TOP_Y) / 2
-"""Halfway between J4's pads and the label: 64.91."""
+"""Halfway between J4's pads and the label: 70.09."""
 BOARD_RIGHT_X = 151.90
 """The interposer's right-hand edge."""
 J3_Y = 101.27
