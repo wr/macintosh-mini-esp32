@@ -25,6 +25,8 @@ var MiniDisks = (function () {
     return mb >= 1 ? Math.round(mb) + " MB" : (n ? Math.max(1, Math.round(n / 1024)) : 0) + " KB";
   }
   function quoted(s) { return "“" + s + "”"; }
+  // The last two words stay together, so a message never ends with one word on a line
+  function glue(s) { return s.replace(/ (\S+)$/, "\u00a0$1"); }
   function post(url, fields) {
     var body = Object.keys(fields || {}).map(function (k) { return k + "=" + encodeURIComponent(fields[k]); }).join("&");
     return fetch(url, { method: "POST", body: body, headers: { "Content-Type": "application/x-www-form-urlencoded" } })
@@ -147,7 +149,7 @@ var MiniDisks = (function () {
     // text() is asked again if what Restart does changes while it's open.
     function confirm(text_, yes, then, risky) {
       text = text_;
-      ask.innerHTML = "<p>" + esc(text()) + '</p><div class="acts"><button class="no' + (risky ? ' dflt" autofocus' : '"') +
+      ask.innerHTML = "<p>" + esc(glue(text())) + '</p><div class="acts"><button class="no' + (risky ? ' dflt" autofocus' : '"') +
         ' type="button">Cancel</button><button class="yes' + (risky ? '"' : ' dflt" autofocus') + ' type="button">' + esc(yes) + "</button></div>";
       ask.querySelector(".no").onclick = function () { ask.close(); };
       ask.querySelector(".yes").onclick = function () { ask.close(); then(); };
@@ -161,7 +163,7 @@ var MiniDisks = (function () {
 
     document.addEventListener("minirestart", function (e) {
       how = e.detail;
-      if (ask.open && text) ask.querySelector("p").textContent = text();
+      if (ask.open && text) ask.querySelector("p").textContent = glue(text());
       if (!restarting) return;
       if (how === "busy") sawBusy = true;
       // Mac OS stopped restarting, and the Mini never went: a "Save changes?" was cancelled
@@ -275,13 +277,12 @@ var MiniDisks = (function () {
       var job = data.job, busy = job.state === "running", h = "";
       if (error) h += '<div class="err">' + esc(error) + "</div>";
       var a = added && find(added);
-      if (a) h += '<div class="note"><span>' + esc(a.name) + ' is in. Restart your Mac to see it.</span>' +
+      if (a) h += '<div class="note"><span>' + esc(glue(a.name + " is in. Restart your Mac to see it.")) + '</span>' +
         '<button class="drestart" type="button">Restart</button></div>';
       // Deleting waits for a restart, so several disks go in one
       var gone = data.disks.filter(function (d) { return d.marked; });
-      if (gone.length) h += '<div class="note"><span>Restart your Mac to finish deleting ' +
-        (gone.length === 1 ? esc(gone[0].name) : gone.length + " disks") + '.</span>' +
-        '<button class="drestart" type="button">Restart</button></div>';
+      if (gone.length) h += '<div class="note"><span>Restart to apply changes</span>' +
+        '<button class="drestart" type="button">Restart now</button></div>';
       if (busy) h += jobBlock(job);
       h += '<div class="well dl">';
       data.disks.forEach(function (d, i) {

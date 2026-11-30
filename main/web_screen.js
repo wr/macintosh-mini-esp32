@@ -333,7 +333,7 @@
   // The open dialog changes with what Restart does, so it never promises what won't happen
   function asking() {
     var a = ASK[restart] || ASK.now;
-    ask.querySelector("p").textContent = a[0];
+    ask.querySelector("p").textContent = a[0].replace(/ (\S+)$/, "\u00a0$1");	// the last two words together
     $("yes").textContent = a[1];
   }
   $("restart").addEventListener("click", function () { asking(); ask.showModal(); });
