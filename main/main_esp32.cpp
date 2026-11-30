@@ -192,7 +192,8 @@ extern void SysFlushAll(void);
 static volatile bool mac_started;
 bool mac_started_flag(void) { return mac_started; }
 
-static void on_button(controls_action action)
+/* Save PRAM and the disk, then restart, shut down or start setup */
+static void stop_now(controls_action action)
 {
 	if (mac_started) {
 		SaveXPRAM();
@@ -203,6 +204,16 @@ static void on_button(controls_action action)
 	if (action == CONTROLS_SHUT_DOWN) board_controls_sleep();
 	if (action == CONTROLS_SETUP) setup_request_next_start();
 	esp_restart();
+}
+
+static void restart_now(void) { stop_now(CONTROLS_RESTART); }
+
+/* Restart asks Mac OS first, so applications can ask to save (mac_link.h).
+ * Not while the Mac is held still: it can't answer then. */
+static void on_button(controls_action action)
+{
+	if (action == CONTROLS_RESTART && mac_started && !emulator_paused) mac_link_restart();
+	else stop_now(action);
 }
 
 /* ---------------------------------------------------------------- start-up */
@@ -290,6 +301,7 @@ extern "C" void app_main(void)
 	setup_run(setup_requested());
 	settings_start_dimmer();
 	mac_link_start();
+	mac_link_start_restarts(restart_now);
 
 	char chime[96];
 	if (settings_chime_path(chime, sizeof(chime), false, NULL, 0)) audio_play_chime(chime);
