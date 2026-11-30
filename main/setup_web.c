@@ -16,6 +16,7 @@
 #include "disks.h"
 #include "disks_web.h"
 #include "downloads.h"
+#include "mac_pause.h"
 #include "net.h"
 #include "settings.h"
 #include "tz_zones.h"
@@ -85,6 +86,18 @@ static void put_esc(page_t *b, const char *s)
 	}
 }
 
+/* s as a JSON string, quotes included */
+static void put_json(page_t *b, const char *s)
+{
+	put(b, "\"");
+	for (; *s; s++) {
+		if (*s == '"' || *s == '\\') put(b, "\\%c", *s);
+		else if ((unsigned char)*s < 0x20) put(b, "\\u%04x", *s);
+		else put(b, "%c", *s);
+	}
+	put(b, "\"");
+}
+
 extern const char STYLE[] asm("_binary_web_style_css_start");	/* every page's look */
 
 static void page_alloc(page_t *b)
@@ -130,6 +143,21 @@ static void put_error(page_t *b, const char *msg)
 	put(b, "<div class=\"err\">");
 	put_esc(b, msg);
 	put(b, "</div>");
+}
+
+/* A toast at the top of the page (web_style.css): a note goes by itself, a
+ * problem stays until it's closed */
+static void put_toast(page_t *b, const char *note, const char *problem)
+{
+	if (problem && problem[0]) {
+		put(b, "<div class=\"toast bad\" role=\"alert\"><span>");
+		put_esc(b, problem);
+		put(b, "</span><button class=\"x\" type=\"button\" aria-label=\"Close\">&times;</button></div>");
+	} else if (note && note[0]) {
+		put(b, "<div class=\"toast ok\" role=\"status\"><span>");
+		put_esc(b, note);
+		put(b, "</span></div>");
+	}
 }
 
 /* ---------------------------------------------------------------- forms */
@@ -346,19 +374,43 @@ static void put_dim_menu(page_t *b, const char *id, const char *name, const char
 	put(b, "</select>");
 }
 
+/* The line under the dimming: tonight's times, and the dial */
+static void dim_note(char *out, size_t size, const settings_t *s)
+{
+	int sunset, sunrise;
+	out[0] = 0;
+	if ((s->dim_from == DIM_SUNSET || s->dim_until == DIM_SUNRISE) && settings_sun_times(s->tz_name, &sunset, &sunrise)) {
+		char from[12], until[12];
+		time_text(from, sizeof(from), s->dim_from == DIM_SUNSET ? sunset : s->dim_from);
+		time_text(until, sizeof(until), s->dim_until == DIM_SUNRISE ? sunrise : s->dim_until);
+		snprintf(out, size, "Tonight %s to %s. ", from, until);
+	}
+	strlcat(out, "Turn the dial to override the schedule.", size);
+}
+
+extern const char web_settings_js[] asm("_binary_web_settings_js_start");
+
 #define PLAY_ICON "<svg width=\"7\" height=\"8\" viewBox=\"0 0 7 8\" aria-hidden=\"true\"><path d=\"M0 0l7 4-7 4z\" fill=\"currentColor\"/></svg>"
 
+#define NAME_ERROR "The name didn't change. Use up to 32 letters, numbers and hyphens, with no hyphen at either end. " \
+                   "The other settings were saved."
+
 /* The settings form, in a window's body: two group boxes of rows, as in a
- * control panel, the second titled by its checkbox */
-static void put_settings(page_t *b, bool starting, const char *note, const char *error)
+ * control panel, the second titled by its checkbox. Starting: during setup,
+ * where saving goes on to the next page; otherwise it saves in place
+ * (web_settings.js). version: the Mini's version beside Save (the Mac's page
+ * has it in About This Mini instead). How the last save went is a toast;
+ * bad_name is a name that wasn't taken, shown again to be put right. */
+static void put_settings(page_t *b, bool starting, bool version, const char *note, const char *bad_name)
 {
 	settings_t s;
 	settings_load(&s);
-	put_error(b, error);
-	if (note) put(b, "<p class=\"saved\">%s</p>", note);
-	put(b, "<form method=\"post\" action=\"/settings\"><div class=\"grp\">"
-	       "<div class=\"r\"><label for=\"h\">Name</label><span class=\"v\"><input id=\"h\" name=\"hostname\" type=\"text\" value=\"");
-	put_esc(b, s.hostname);
+	put_toast(b, note, bad_name ? NAME_ERROR : NULL);
+	put(b, "<p id=\"said\" class=\"vh\" role=\"status\"></p>"	/* what web_settings.js's notes say, read out */
+	       "<form id=\"sform\" method=\"post\" action=\"/settings\"%s><div class=\"grp\">"
+	       "<div class=\"r\"><label for=\"h\">Name</label><span class=\"v\"><input id=\"h\" name=\"hostname\" type=\"text\"%s value=\"",
+	    starting ? "" : " data-live", bad_name ? " class=\"bad\" aria-invalid=\"true\"" : "");
+	put_esc(b, bad_name ? bad_name : s.hostname);
 	put(b, "\" maxlength=\"%d\" autocapitalize=\"off\" autocorrect=\"off\" autocomplete=\"off\" spellcheck=\"false\">"
 	       "<span class=\"sfx\">.local</span></span></div>"
 	       "<div class=\"r\"><label for=\"c\">Startup chime</label><span class=\"v\"><select id=\"c\" name=\"chime\">",
@@ -386,39 +438,28 @@ static void put_settings(page_t *b, bool starting, const char *note, const char 
 	put_dim_menu(b, "f2", "dim_until", "Until", s.dim_until, DIM_SUNRISE, "Sunrise", 0, place);
 	put(b, "</span></div><div class=\"r\"><label for=\"l\">How dim</label><span class=\"v\"><span class=\"muted\">Off</span>"
 	       "<input id=\"l\" name=\"dim_level\" type=\"range\" min=\"0\" max=\"100\" value=\"%d\" style=\"--f:%d.%02d\"></span></div>"
-	       "<p class=\"gnote\">",
+	       "<p class=\"gnote\" id=\"gnote\">",
 	    s.dim_level, s.dim_level / 100, s.dim_level % 100);
-	int sunset, sunrise;
-	if ((s.dim_from == DIM_SUNSET || s.dim_until == DIM_SUNRISE) && settings_sun_times(s.tz_name, &sunset, &sunrise)) {
-		char from[12], until[12];
-		time_text(from, sizeof(from), s.dim_from == DIM_SUNSET ? sunset : s.dim_from);
-		time_text(until, sizeof(until), s.dim_until == DIM_SUNRISE ? sunrise : s.dim_until);
-		put(b, "Tonight %s to %s. ", from, until);
-	}
-	put(b, "Turn the dial to override the schedule.</p></fieldset>"
-	       "<div class=\"foot\"><span class=\"muted\">Version %s</span><button class=\"dflt\" type=\"submit\">%s</button></div>",
-	    update_version(), starting ? "Start my Mac" : "Save");
+	char note_text[120];
+	dim_note(note_text, sizeof(note_text), &s);
+	put(b, "%s</p></fieldset><div class=\"foot\">", note_text);
+	if (version) put(b, "<span class=\"muted\">Version %s</span>", update_version());
+	put(b, "<button class=\"dflt\" type=\"submit\">%s</button></div>", starting ? "Start my Mac" : "Save");
 	if (update_status[0]) put(b, "<p class=\"small\" style=\"margin:10px 0 0\">%s</p>", update_status);
 	put(b, "</form><script>"
 	       /* Without a saved zone, start from the phone's own */
-	       "%s"
-	       "document.getElementById(\"play\").onclick=async function(){var c=document.getElementById(\"c\").value;"
-	       "if(!c)return;this.disabled=true;"
-	       "try{await fetch(\"/play\",{method:\"POST\",body:\"chime=\"+encodeURIComponent(c)})}catch(e){}"
-	       "this.disabled=false};"
-	       /* How far along the slider's colour goes */
-	       "var l=document.getElementById(\"l\");l.oninput=function(){l.style.setProperty(\"--f\",l.value/100)};"
-	       "</script>",
+	       "%s%s</script>",
 	    s.tz_name[0] ? "" : "try{var z=Intl.DateTimeFormat().resolvedOptions().timeZone,e=document.getElementById(\"z\");"
-	                        "for(var i=0;i<e.options.length;i++)if(e.options[i].text===z)e.selectedIndex=i}catch(e){}");
+	                        "for(var i=0;i<e.options.length;i++)if(e.options[i].text===z)e.selectedIndex=i}catch(e){}",
+	    web_settings_js);
 }
 
 
-static esp_err_t settings_page(httpd_req_t *req, bool starting, const char *note, const char *error)
+static esp_err_t settings_page(httpd_req_t *req, bool starting, const char *note, const char *bad_name)
 {
 	page_t b;
 	page_start(&b, "Settings", NULL);
-	put_settings(&b, starting, note, error);
+	put_settings(&b, starting, true, note, bad_name);
 	return page_send(req, &b);
 }
 
@@ -426,7 +467,7 @@ static esp_err_t settings_page(httpd_req_t *req, bool starting, const char *note
 extern const char web_screen_js[] asm("_binary_web_screen_js_start");
 extern const char web_screen_css[] asm("_binary_web_screen_css_start");
 
-static esp_err_t mac_page(httpd_req_t *req, const char *note, const char *error)
+static esp_err_t mac_page(httpd_req_t *req, const char *note, const char *bad_name)
 {
 	page_t b;
 	page_alloc(&b);
@@ -438,16 +479,26 @@ static esp_err_t mac_page(httpd_req_t *req, const char *note, const char *error)
 	        "<div id=\"pill\"></div></div><div class=\"chin\"><span>Macintosh Mini</span><i></i></div></div>"
 	        "<div class=\"tools\"><button id=\"restart\" type=\"button\">Restart</button>"
 	        "<button id=\"cmd\" type=\"button\">&#8984; Command</button><button id=\"fs\" type=\"button\">Full Screen</button>"
-	        "<button id=\"kb\" type=\"button\">Keyboard</button></div></div>"
+	        "<button id=\"kb\" type=\"button\">Keyboard</button><button id=\"about\" type=\"button\">About This Mini&hellip;</button></div></div>"
 	        "<div id=\"right\"><div class=\"win\" id=\"set\"><div class=\"bar\"><h1>Settings</h1></div><div class=\"body\">",
 	    STYLE, web_screen_css);
-	put_settings(&b, false, note, error);
+	put_settings(&b, false, false, note, bad_name);
 	put(&b, "</div></div><div class=\"win\" id=\"disks\"><div class=\"bar\"><h1>Disks</h1></div>"
 	        "<div class=\"body\" id=\"dbody\"></div></div></div></div>"
 	        "<input id=\"kbin\" autocapitalize=\"off\" autocorrect=\"off\" autocomplete=\"off\" spellcheck=\"false\" aria-hidden=\"true\">"
 	        "<textarea id=\"clipin\" aria-hidden=\"true\" tabindex=\"-1\"></textarea>"
 	        "<dialog id=\"ask\"><p>Restart your Mac? Anything not saved will be lost.</p>"
 	        "<div class=\"acts\"><button id=\"no\" type=\"button\">Cancel</button><button id=\"yes\" class=\"dflt\" type=\"button\" autofocus>Restart</button></div></dialog>"
+	        /* About This Mini: web_screen.js fills it from /about.json while it's open */
+	        "<dialog id=\"aboutd\" class=\"about\" aria-labelledby=\"abt\"><div class=\"bar\"><h1 id=\"abt\">About This Mini</h1></div><div class=\"body\">"
+	        "<div class=\"grp\"><div class=\"r\"><span>Up for</span><span class=\"v\" id=\"a-up\"></span></div>"
+	        "<div class=\"r\"><span>The Mac</span><span class=\"v\" id=\"a-mac\"></span></div>"
+	        "<div class=\"r\"><span>Wi-Fi</span><span class=\"v\" id=\"a-wifi\"></span></div></div>"
+	        "<div class=\"meter\"><div class=\"t\"><span>Memory</span><span id=\"a-mem\"></span></div><div class=\"mbar\"><i id=\"a-mem-bar\"></i></div></div>"
+	        "<div class=\"meter\"><div class=\"t\"><span>Fast memory, on the chip</span><span id=\"a-fast\"></span></div><div class=\"mbar\"><i id=\"a-fast-bar\"></i></div></div>"
+	        "<div class=\"meter\"><div class=\"t\"><span>SD card</span><span id=\"a-sd\"></span></div><div class=\"mbar\"><i id=\"a-sd-bar\"></i></div></div>"
+	        "<div class=\"foot\"><span class=\"muted\" id=\"a-ver\"></span><button id=\"aok\" class=\"dflt\" type=\"button\" autofocus>OK</button></div>"
+	        "</div></dialog>"
 	        "<script>%s</script><script>%s\nMiniDisks.window(document.getElementById(\"dbody\"));</script></body></html>",
 	    web_screen_js, web_disks_js);
 	return send_page(req, &b);
@@ -545,7 +596,7 @@ static esp_err_t on_get(httpd_req_t *req)
 	if (strcmp(req->uri, "/") != 0 && strncmp(req->uri, "/?", 2) != 0) return redirect(req, "/");
 	/* Saved under a new name: the page moved to it, and says so there */
 	if (strcmp(req->uri, "/?saved") == 0 && !setup_state.active && !setup_state.hotspot)
-		return web_screen_ready() ? mac_page(req, "Saved.", NULL) : settings_page(req, false, "Saved.", NULL);
+		return web_screen_ready() ? mac_page(req, "Saved", NULL) : settings_page(req, false, "Saved", NULL);
 	return home(req);
 }
 
@@ -656,12 +707,13 @@ static esp_err_t on_settings(httpd_req_t *req)
 	if (!body) return redirect(req, "/");
 	settings_t s;
 	settings_load(&s);
-	char v[64], old[sizeof(s.hostname)], name[sizeof(s.hostname)];
+	char v[64], old[sizeof(s.hostname)], name[sizeof(s.hostname)], typed[sizeof(s.hostname)];
 	strlcpy(old, s.hostname, sizeof(old));
-	const char *error = NULL;
+	const char *bad_name = NULL;	/* the name as typed, when it can't be used */
 	if (form_get(body, "hostname", name, sizeof(name))) {
+		strlcpy(typed, name, sizeof(typed));
 		if (settings_hostname_clean(name)) strlcpy(s.hostname, name, sizeof(s.hostname));
-		else error = "That name didn't change: use up to 32 letters, numbers and hyphens, with no hyphen at either end.";
+		else bad_name = typed;
 	}
 	form_get(body, "chime", s.chime, sizeof(s.chime));
 	if (form_get(body, "tz", v, sizeof(v)) && settings_tz_rule(v)) strlcpy(s.tz_name, v, sizeof(s.tz_name));
@@ -681,26 +733,87 @@ static esp_err_t on_settings(httpd_req_t *req)
 	settings_save(&s);
 	bool renamed = strcmp(old, s.hostname) != 0;
 	if (renamed) setup_web_name(s.hostname);
-	if (setup_state.active && !error) {
+	if (setup_state.active && !bad_name) {
 		setup_state.settings_done = true;
 		return all_set_page(req);
 	}
-	if (setup_state.active) return settings_page(req, true, NULL, error);
+	if (setup_state.active) return settings_page(req, true, NULL, bad_name);
 	/* Opened by its old name: that name is gone, so go to the new one */
 	char host[80] = "", was[80];
 	httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host));
 	char *colon = strchr(host, ':');
 	if (colon) *colon = 0;
 	snprintf(was, sizeof(was), "%s.local", old);
+	char to[96] = "";
 	if (renamed && strcasecmp(host, was) == 0) {
 		vTaskDelay(pdMS_TO_TICKS(1500));	/* the new name is announced before the browser looks it up */
-		char to[96];
 		snprintf(to, sizeof(to), "http://%s.local/?saved", s.hostname);
-		return redirect(req, to);
 	}
-	const char *note = error ? NULL : "Saved.";
-	if (web_screen_ready()) return mac_page(req, note, error);
-	return settings_page(req, false, note, error);
+	/* Saved in place (web_settings.js): say how it went, and what changed on the page */
+	char accept[64] = "";
+	httpd_req_get_hdr_value_str(req, "Accept", accept, sizeof(accept));
+	if (strstr(accept, "application/json")) {
+		page_t b;
+		page_alloc(&b);
+		char note_text[120];
+		dim_note(note_text, sizeof(note_text), &s);
+		put(&b, "{\"hostname\":");
+		put_json(&b, s.hostname);
+		put(&b, ",\"note\":");
+		put_json(&b, note_text);
+		if (to[0]) {
+			put(&b, ",\"go\":");
+			put_json(&b, to);
+		}
+		if (bad_name) put(&b, ",\"error\":\"%s\"", NAME_ERROR);
+		put(&b, "}");
+		httpd_resp_set_type(req, "application/json");
+		httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+		esp_err_t err = httpd_resp_send(req, b.p, b.len);
+		free(b.p);
+		return err;
+	}
+	if (to[0]) return redirect(req, to);
+	const char *note = bad_name ? NULL : "Saved";
+	if (web_screen_ready()) return mac_page(req, note, bad_name);
+	return settings_page(req, false, note, bad_name);
+}
+
+/* About This Mini, for web_screen.js: sizes in bytes, the signal in dBm */
+static esp_err_t on_about(httpd_req_t *req)
+{
+	static char radio[24];
+	if (!radio[0] || strcmp(radio, "unknown") == 0) net_radio_version(radio, sizeof(radio));
+	int cpu;
+	uint32_t ram;
+	float mips;
+	mac_about(&cpu, &ram, &mips);
+	page_t b;
+	page_alloc(&b);
+	put(&b, "{\"up\":%lld,\"cpu\":%d,\"ram\":%lu,\"mips\":%.1f,"
+	        "\"mem\":[%u,%u],\"fast\":[%u,%u],\"sd\":[%llu,%llu],\"version\":",
+	    (long long)(esp_timer_get_time() / 1000000), cpu, (unsigned long)ram, mips,
+	    (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
+	    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_total_size(MALLOC_CAP_INTERNAL),
+	    (unsigned long long)board_card_free_mb() << 20, (unsigned long long)board_card_size_mb() << 20);
+	put_json(&b, update_version());
+	put(&b, ",\"radio\":");
+	put_json(&b, radio);
+	char ssid[33];
+	int rssi;
+	if (net_signal(ssid, sizeof(ssid), &rssi)) {
+		put(&b, ",\"wifi\":{\"ssid\":");
+		put_json(&b, ssid);
+		put(&b, ",\"rssi\":%d,\"ip\":", rssi);
+		put_json(&b, net_ip() ? net_ip() : "");
+		put(&b, "}");
+	}
+	put(&b, "}");
+	httpd_resp_set_type(req, "application/json");
+	httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+	esp_err_t err = httpd_resp_send(req, b.p, b.len);
+	free(b.p);
+	return err;
 }
 
 static esp_err_t on_play(httpd_req_t *req)
@@ -752,6 +865,7 @@ void setup_web_start(void)
 		{.uri = "/rom-url", .method = HTTP_POST, .handler = on_rom_url},
 		{.uri = "/settings", .method = HTTP_POST, .handler = on_settings},
 		{.uri = "/play", .method = HTTP_POST, .handler = on_play},
+		{.uri = "/about.json", .method = HTTP_GET, .handler = on_about},
 		{.uri = "/*", .method = HTTP_GET, .handler = on_get},
 	};
 	for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) httpd_register_uri_handler(server, &uris[i]);

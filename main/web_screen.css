@@ -44,6 +44,20 @@
 #ask p,.ask p{margin:0;min-height:32px;padding-left:46px;
   background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='29'%3E%3Cpath d='M16 1.5l14.5 26H1.5z' fill='%23f3c534' stroke='%23826a14' stroke-width='1.2' stroke-linejoin='round'/%3E%3Cpath d='M16 9.5v9' stroke='%23000' stroke-width='3' stroke-linecap='round'/%3E%3Ccircle cx='16' cy='23' r='1.8'/%3E%3C/svg%3E") no-repeat 0 0}
 #ask .acts,.ask .acts{margin-top:16px}
+/* About This Mini: a Platinum window over the page, with bars for how full each memory is */
+dialog.about{width:calc(100% - 24px);max-width:380px;padding:0;color:var(--ink);border:1px solid var(--edge);border-radius:8px;
+  background:linear-gradient(var(--win),var(--win2));box-shadow:0 18px 50px rgba(20,20,50,.3),0 1px 3px rgba(20,20,50,.15)}
+dialog.about::backdrop{background:rgba(30,30,50,.25)}
+.about .body{padding:14px}
+.about .r>span:first-child{white-space:nowrap}
+.about .v{text-align:right;font-variant-numeric:tabular-nums}
+.meter .t{display:flex;justify-content:space-between;gap:10px;margin:10px 0 4px;font-size:var(--small);color:var(--muted)}
+.meter .t b{color:var(--ink);font-weight:500}
+.mbar{height:8px;border:1px solid var(--line);border-radius:4px;background:#fff;box-shadow:inset 0 1px 1px rgba(0,0,0,.07);overflow:hidden}
+.mbar i{display:block;width:0;height:100%;background:linear-gradient(var(--accent-hi),var(--accent))}
+.signal{display:inline-flex;align-items:flex-end;gap:2px;height:10px;margin-right:-1px}
+.signal i{width:3px;border-radius:1px;background:var(--accent)}
+.signal i.off{background:#cfcfd6}
 /* The Disks window (web_disks.js): one line a disk, each with a ⋯ menu */
 .dr{position:relative;display:flex;align-items:center;gap:10px;min-height:40px;padding:5px 6px 5px 10px}
 .dr+.dr{border-top:1px solid #ebebef}

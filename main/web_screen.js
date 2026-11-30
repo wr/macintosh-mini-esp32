@@ -339,8 +339,80 @@
   });
   kbin.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); tap(40); } });
 
-  // Closing the tab while using the Mac asks first; saving the settings doesn't
-  document.addEventListener("submit", function () { leaving = true; });
+  // ------------------------------------------------------------ About This Mini
+  // Its numbers, fresh every 2 s while it's open and in view
+  var about = $("aboutd"), aboutTimer = 0, asking = false;
+  function size(n) {
+    var u = ["bytes", "KB", "MB", "GB", "TB"], i = 0;
+    while (n >= 1024 && i < 4) { n /= 1024; i++; }
+    return (i && n < 100 ? n.toFixed(1).replace(/\.0$/, "") : Math.round(n)) + " " + u[i];
+  }
+  function plural(n, w) { return n + " " + w + (n === 1 ? "" : "s"); }
+  function upFor(sec) {
+    var m = Math.floor(sec / 60), h = Math.floor(m / 60), d = Math.floor(h / 24);
+    if (d) return plural(d, "day") + (h % 24 ? ", " + plural(h % 24, "hour") : "");
+    if (h) return plural(h, "hour") + (m % 60 ? ", " + plural(m % 60, "minute") : "");
+    return m ? plural(m, "minute") : "less than a minute";
+  }
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text) e.textContent = text;
+    return e;
+  }
+  function fill(id, parts) {	// text, then the dimmer parts after a dot
+    var e = $(id);
+    e.textContent = "";
+    e.appendChild(document.createTextNode(parts[0]));
+    if (parts[1]) e.appendChild(el("span", "muted", "\u00b7 " + parts[1]));
+  }
+  function meter(id, pair) {
+    var e = $(id), free = pair[0], total = pair[1];
+    e.textContent = "";
+    if (total) { e.appendChild(el("b", "", size(free))); e.appendChild(document.createTextNode(" free of " + size(total))); }
+    $(id + "-bar").style.width = total ? ((total - free) / total * 100).toFixed(1) + "%" : "0";
+  }
+  var SIGNAL = ["", "Weak", "Fair", "Good", "Excellent"];
+  function aboutFill() {
+    if (asking || document.hidden) return Promise.resolve();	// one question at a time
+    asking = true;
+    return fetch("/about.json", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (j) {
+      $("a-up").textContent = upFor(j.up);
+      fill("a-mac", j.ram ? ["680" + j.cpu + "0, " + size(j.ram), j.mips ? j.mips.toFixed(1) + " MIPS" : ""] : ["Starting up"]);
+      var w = j.wifi, e = $("a-wifi");
+      if (w) {
+        fill("a-wifi", [w.ssid, w.ip]);
+        var bars = w.rssi >= -55 ? 4 : w.rssi >= -65 ? 3 : w.rssi >= -75 ? 2 : 1, sig = el("span", "signal");
+        sig.title = SIGNAL[bars] + " signal (" + w.rssi + " dBm)";
+        sig.setAttribute("role", "img");
+        sig.setAttribute("aria-label", SIGNAL[bars] + " signal");
+        for (var b = 1; b <= 4; b++) sig.appendChild(el("i", b > bars ? "off" : "")).style.height = (2 + 2 * b) + "px";
+        e.insertBefore(sig, e.firstChild);
+      } else fill("a-wifi", ["Not connected"]);
+      meter("a-mem", j.mem);
+      meter("a-fast", j.fast);
+      meter("a-sd", j.sd);
+      $("a-ver").textContent = "Version " + j.version + " \u00b7 Wi-Fi radio " + j.radio;
+    }).catch(function () {}).then(function () { asking = false; });
+  }
+  $("about").addEventListener("click", function () {
+    // Opens with its numbers in, unless the Mini is slow to give them
+    var open = function () { if (!about.open) about.showModal(); };
+    var slow = setTimeout(open, 400);
+    aboutFill().then(function () { clearTimeout(slow); open(); });
+    clearInterval(aboutTimer);
+    aboutTimer = setInterval(aboutFill, 2000);
+  });
+  $("aok").addEventListener("click", function () { about.close(); });
+  about.addEventListener("close", function () {
+    clearInterval(aboutTimer);
+    if (using && !touch) cv.focus();	// back to the Mac, with its keys
+  });
+
+  // Closing the tab while using the Mac asks first; saving the settings (in
+  // place, or to the Mini's new name) doesn't
+  document.addEventListener("submit", function (e) { if (!e.defaultPrevented) leaving = true; });
+  document.addEventListener("mini-leaving", function () { leaving = true; });
   addEventListener("beforeunload", function (e) { if (using && !leaving) { e.preventDefault(); e.returnValue = ""; } });
 
   show(WATCH);
