@@ -62,7 +62,7 @@
 
   if (!form.hasAttribute("data-live")) return;	// during setup, saving goes on to the next page
   var save = form.querySelector("button[type=submit]"), label = save.textContent;
-  function leave(to) { document.dispatchEvent(new Event("mini-leaving")); location.href = to; }
+  function leave(to) { location.href = to; }
   form.addEventListener("submit", function (e) {
     e.preventDefault();
     if (save.disabled) return;

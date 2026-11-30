@@ -9,7 +9,7 @@
   var cmd = $("cmd"), fsb = $("fs"), kb = $("kb"), kbin = $("kbin"), clipin = $("clipin"), ask = $("ask");
   var cx = cv.getContext("2d");
   var W = 640, H = 480, img = cx.createImageData(W, H), pal = new Uint8Array(768);
-  var ws = null, using = false, cmdOn = false, ctl = false, leaving = false, queue = Promise.resolve();
+  var ws = null, using = false, cmdOn = false, ctl = false, queue = Promise.resolve();
   var ownScreen = false;
   // Using the Mac carries over a reload of this tab (saving the settings reloads it)
   var wanted = false;
@@ -226,7 +226,7 @@
   // Keys other than modifiers the Mac has down. While Command is down, a Mac's
   // browser never says a key went up, so those are let go when Command goes
   // down or up, and keys pressed with Command are tapped
-  var downKeys = {};
+  var downKeys = {}, commandDown = false;
   function upAll() { for (var d in downKeys) send("k " + d + " 0"); downKeys = {}; }
   function isCommand(u) { return u === 227 || u === 231; }
   // Caps lock: a Mac's key stays down while locked. Browsers on a Mac already
@@ -271,7 +271,7 @@
     e.preventDefault();
     if (e.repeat) return;	// the Mac repeats keys itself
     if (u === 57) { caps(e); return; }
-    if (isCommand(u)) upAll();
+    if (isCommand(u)) { upAll(); commandDown = true; }
     if (u >= 224) { if (mods[u & ~4] !== undefined) mods[u & ~4] = true; }
     else syncMods(e);
     if ((e.metaKey || cmdOn) && u < 224) { tap(u); setTimeout(cmdUp, 60); return; }
@@ -284,13 +284,13 @@
     if (u === undefined) return;
     e.preventDefault();
     if (u === 57) { caps(e); return; }
-    if (isCommand(u)) upAll();
+    if (isCommand(u)) { upAll(); commandDown = false; }
     if (u >= 224 && mods[u & ~4] !== undefined) mods[u & ~4] = false;
     send("k " + u + " 0");	// the Mini ignores keys that aren't down
     delete downKeys[u];
   });
   // Anything held when the page loses the keyboard is let go
-  function letGo() { send("r"); mods = { 225: false, 226: false, 224: false }; downKeys = {}; }
+  function letGo() { send("r"); mods = { 225: false, 226: false, 224: false }; downKeys = {}; commandDown = false; }
   cv.addEventListener("blur", function () { if (using && !cmdOn && !pasting) letGo(); });
   addEventListener("blur", function () { if (using) { letGo(); cmdUp(); } });
 
@@ -409,11 +409,13 @@
     if (using && !touch) cv.focus();	// back to the Mac, with its keys
   });
 
-  // Closing the tab while using the Mac asks first; saving the settings (in
-  // place, or to the Mini's new name) doesn't
-  document.addEventListener("submit", function (e) { if (!e.defaultPrevented) leaving = true; });
-  document.addEventListener("mini-leaving", function () { leaving = true; });
-  addEventListener("beforeunload", function (e) { if (using && !leaving) { e.preventDefault(); e.returnValue = ""; } });
+  // Command-W meant for the Mac closes the tab instead (browsers keep it for
+  // themselves; elsewhere it's Control-W), so leaving with that key down while
+  // typing to the Mac asks first. Nothing else does: the Mac keeps running on
+  // the Mini either way
+  addEventListener("beforeunload", function (e) {
+    if ((commandDown || (!macHost && mods[224])) && ours()) { e.preventDefault(); e.returnValue = ""; }
+  });
 
   show(WATCH);
   connect();
