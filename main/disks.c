@@ -133,10 +133,11 @@ static bool volume_info(const char *path, char *name, size_t name_size, bool *bo
 
 /* ---------------------------------------------------------------- deleted at restart */
 
-/* A disk to delete at the Mini's next start has an empty file of the same
- * name in this folder. Making or removing one changes only the folder's
- * entry for it, written as the file closes, so a power cut leaves the mark
- * there or not, never half made. A Mac reading the card hides the folder. */
+/* A disk to delete at the Mini's next start has a file of the same name in
+ * this folder, holding the disk's size: a disk of that name put on the card
+ * since, at another size, is a different disk and stays. The mark is written
+ * whole as it closes; one cut off part way doesn't match, so the disk stays
+ * rather than the wrong one going. A Mac reading the card hides the folder. */
 #define MARKS BOARD_CARD_DIR "/.delete"
 
 static volatile bool any_marked;
@@ -146,12 +147,16 @@ static void mark_path(const char *file, char *path, size_t size)
 	snprintf(path, size, "%s/%s", MARKS, file);
 }
 
-static bool is_marked(const char *file)
+static bool is_marked(const char *file, uint64_t size)
 {
 	char path[300];
 	mark_path(file, path, sizeof(path));
-	struct stat st;
-	return stat(path, &st) == 0;
+	FILE *f = fopen(path, "r");
+	if (!f) return false;
+	unsigned long long was = 0;
+	bool same = fscanf(f, "%llu", &was) == 1 && was == size;
+	fclose(f);
+	return same;
 }
 
 /* The marked files, as many as fit (read whole before any is deleted) */
@@ -174,9 +179,14 @@ bool disks_mark(const char *file, bool on)
 	mark_path(file, path, sizeof(path));
 	bool ok;
 	if (on) {
+		char disk[300];
+		struct stat st;
+		snprintf(disk, sizeof(disk), "%s/%s", BOARD_CARD_DIR, file);
 		mkdir(MARKS, 0755);
-		FILE *f = fopen(path, "w");
-		ok = f && fclose(f) == 0;
+		FILE *f = stat(disk, &st) == 0 ? fopen(path, "w") : NULL;
+		ok = f && fprintf(f, "%llu\n", (unsigned long long)st.st_size) > 0;
+		if (f && fclose(f) != 0) ok = false;
+		if (!ok) unlink(path);
 	} else {
 		ok = unlink(path) == 0 || errno == ENOENT;
 	}
@@ -204,7 +214,12 @@ void disks_delete_marked(void)
 	int n = marks ? read_marks(marks, DISKS_MAX) : 0;
 	char path[300];
 	for (int i = 0; i < n; i++) {
-		if (disks_valid_file(marks[i])) disks_remove(marks[i]);	/* forgets it as the startup disk, if it was */
+		snprintf(path, sizeof(path), "%s/%s", BOARD_CARD_DIR, marks[i]);
+		struct stat st;
+		if (disks_valid_file(marks[i]) && stat(path, &st) == 0) {
+			if (is_marked(marks[i], (uint64_t)st.st_size)) disks_remove(marks[i]);	/* forgets it as the startup disk, if it was */
+			else ESP_LOGW(TAG, "kept %s: it isn't the disk that was deleted", marks[i]);
+		}
 		mark_path(marks[i], path, sizeof(path));
 		unlink(path);
 	}
@@ -263,8 +278,8 @@ int disks_list(disk_info_t *out, int max)
 		n++;
 		strlcpy(d->file, e->d_name, sizeof(d->file));
 		d->size = (uint64_t)st.st_size;
+		d->marked = is_marked(d->file, d->size);
 		d->ours = strcmp(d->file, DISK_NAME ".hda") == 0;
-		d->marked = is_marked(d->file);
 		if (!d->name[0]) {
 			strlcpy(d->name, d->file, sizeof(d->name));
 			char *dot = strrchr(d->name, '.');

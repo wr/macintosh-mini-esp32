@@ -43,7 +43,7 @@ bool disks_remove(const char *file);
  * the card, so a power cut keeps it. */
 bool disks_mark(const char *file, bool on);
 bool disks_marked_any(void);	/* marked since the Mini started; doesn't touch the card */
-void disks_delete_marked(void);	/* at start, before the Mac opens its disks */
+void disks_delete_marked(void);	/* at start, before the web pages and the Mac */
 bool disks_valid_file(const char *file);	/* a disk on the card, by its plain name */
 void disks_size_text(uint64_t bytes, char *out, size_t size);	/* "1.8 GB", "500 MB" */
 
