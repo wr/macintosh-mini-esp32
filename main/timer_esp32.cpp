@@ -99,7 +99,16 @@ void mac_busy_update(void)
 {
 	static uint32 at[BUSY_SECONDS], asleep[BUSY_SECONDS];	/* the oldest is at [i] */
 	static int i;
+	static bool started;
 	uint32 now = (uint32)esp_timer_get_time(), slept = asleep_usec;
+	if (!started) {	/* count from the Mac's start, not the board's */
+		for (int k = 0; k < BUSY_SECONDS; k++) {
+			at[k] = now;
+			asleep[k] = slept;
+		}
+		started = true;
+		return;
+	}
 	uint32 span = now - at[i], idle = slept - asleep[i];
 	at[i] = now;
 	asleep[i] = slept;
