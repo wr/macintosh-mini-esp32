@@ -817,11 +817,17 @@ static void MakeWindow(void)
 	SetRect(&gNameBox, 198, 16, 331, 37);
 	UseFont(kGeneva, 12, true);
 	{
-		Rect text = gNameBox;
-		InsetRect(&text, 5, 3);
-		text.top += 1;
+		/* One line that scrolls sideways to keep the insertion point in view,
+		 * as in a dialog's text box: no wrapping, a wide page behind the box */
+		Rect view = gNameBox, page;
+		InsetRect(&view, 5, 3);
+		view.top += 1;
+		page = view;
+		page.right = page.left + 1000;
 		NameBack(true);
-		gName = TENew(&text, &text);
+		gName = TENew(&page, &view);
+		(**gName).crOnly = -1;
+		TEAutoView(true, gName);
 		NameBack(false);
 	}
 	UseFont(0, 12, true);
