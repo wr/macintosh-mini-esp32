@@ -364,7 +364,7 @@
   });
   kbin.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); tap(40); } });
 
-  // ------------------------------------------------------------ About This Mini
+  // ------------------------------------------------------------ System Stats
   // Its numbers, fresh every 2 s while it's open and in view
   var about = $("aboutd"), aboutTimer = 0, asking = false;
   function size(n) {
@@ -436,6 +436,15 @@
     aboutTimer = setInterval(aboutFill, 2000);
   });
   $("aok").addEventListener("click", function () { about.close(); });
+  // A click outside the window closes it too, but not one that began inside
+  // (selecting text and letting go outside)
+  var downOut = false;
+  function outside(e) {
+    var r = about.getBoundingClientRect();
+    return e.target === about && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
+  }
+  about.addEventListener("pointerdown", function (e) { downOut = outside(e); });
+  about.addEventListener("click", function (e) { if (downOut && outside(e)) about.close(); downOut = false; });
   about.addEventListener("close", function () {
     clearInterval(aboutTimer);
     if (using && !touch) cv.focus();	// back to the Mac, with its keys
