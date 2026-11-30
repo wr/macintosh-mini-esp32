@@ -1,6 +1,6 @@
 /*
  * disks_web.c - the Disks window's side on the Mini: the list, disks
- * coming in (uploads and links), switching the startup disk, removing one,
+ * coming in (uploads and links), switching the startup disk, deleting one,
  * and sending a copy back
  *
  *   GET  /disks.json          the disks, free space and the transfer going on
@@ -8,7 +8,8 @@
  *   POST /disks/link          url=…: download a disk from a link
  *   POST /disks/ours          download our Mac OS 8.1 disk again
  *   POST /disks/restart       [file=…]: start up from that disk; restarts
- *   POST /disks/remove        file=…: remove it from the card; restarts
+ *   POST /disks/delete        file=…: delete it at the next start; restarts.
+ *                             With undo=1, not after all (no restart)
  *   GET  /disks/copy?file=…   the disk, gzip-encoded; the Mac pauses meanwhile
  *
  * An upload comes in pieces of about 1 MB, so the page never holds more than
@@ -18,6 +19,10 @@
  * X-Disk-Deflate: 1 when the page compressed it (raw deflate, all pieces one
  * stream), and X-Disk-Last: 1 on the last. Uploads and copies run in their
  * own tasks, so the screen keeps streaming meanwhile.
+ *
+ * Restarting asks Mac OS first (mac_link.h), so applications can ask to save.
+ * A disk to delete is only marked until the Mini starts again: Mac OS keeps
+ * it open until then, and a "Save changes?" cancelled leaves Mac OS running.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -190,8 +195,9 @@ static esp_err_t on_list(httpd_req_t *req)
 		put_str(&b, d[i].file);
 		put(&b, ",\"name\":");
 		put_str(&b, d[i].name);
-		put(&b, ",\"size\":%llu,\"boots\":%s,\"ours\":%s,\"startup\":%s}", (unsigned long long)d[i].size,
-		    d[i].boots ? "true" : "false", d[i].ours ? "true" : "false", d[i].startup ? "true" : "false");
+		put(&b, ",\"size\":%llu,\"boots\":%s,\"ours\":%s,\"startup\":%s,\"marked\":%s}", (unsigned long long)d[i].size,
+		    d[i].boots ? "true" : "false", d[i].ours ? "true" : "false", d[i].startup ? "true" : "false",
+		    d[i].marked ? "true" : "false");
 	}
 	free(d);
 	static const char *const states[] = {"idle", "running", "done", "failed"};
@@ -366,12 +372,12 @@ static esp_err_t on_ours(httpd_req_t *req)
 	return reply(req, NULL, NULL);
 }
 
-/* ---------------------------------------------------------------- restart, remove */
+/* ---------------------------------------------------------------- restart, delete */
 
 static void restart_task(void *arg)
 {
 	vTaskDelay(pdMS_TO_TICKS(300));	/* the reply goes out first */
-	board_controls_press(2);	/* saves and flushes, then restarts the board */
+	board_controls_press(2);	/* asks Mac OS first, or saves, flushes and restarts */
 	vTaskDelete(NULL);
 }
 
@@ -385,11 +391,12 @@ static esp_err_t on_restart(httpd_req_t *req)
 	if (file[0]) {
 		disk_info_t *d = heap_caps_malloc(DISKS_MAX * sizeof(disk_info_t), MALLOC_CAP_SPIRAM);
 		int n = d ? disks_list(d, DISKS_MAX) : 0;
-		bool boots = false;
+		bool boots = false, marked = false;
 		for (int i = 0; i < n; i++)
-			if (strcmp(d[i].file, file) == 0) boots = d[i].boots;
+			if (strcmp(d[i].file, file) == 0) boots = d[i].boots, marked = d[i].marked;
 		free(d);
 		if (!boots) return reply(req, "That disk can't start up the Mac.", NULL);
+		if (marked) return reply(req, "That disk is deleted when your Mac restarts.", NULL);
 		if (!disks_set_startup(file)) return reply(req, "The Mini couldn't save that.", NULL);
 	}
 	reply(req, NULL, NULL);
@@ -397,31 +404,30 @@ static esp_err_t on_restart(httpd_req_t *req)
 	return ESP_OK;
 }
 
-static esp_err_t on_remove(httpd_req_t *req)
+static esp_err_t on_delete(httpd_req_t *req)
 {
 	char *body = web_read_body(req, 1024, NULL);
-	char file[96] = "";
-	if (body) web_form_get(body, "file", file, sizeof(file));
+	char file[96] = "", undo[4] = "";
+	if (body) web_form_get(body, "file", file, sizeof(file)), web_form_get(body, "undo", undo, sizeof(undo));
 	free(body);
 	disk_info_t *d = heap_caps_malloc(DISKS_MAX * sizeof(disk_info_t), MALLOC_CAP_SPIRAM);
-	int n = d ? disks_list(d, DISKS_MAX) : 0, booting = 0;
+	int n = d ? disks_list(d, DISKS_MAX) : 0, others = 0;	/* other disks that can start up, and stay */
 	bool found = false, boots = false;
 	for (int i = 0; i < n; i++) {
-		booting += d[i].boots;
 		if (strcmp(d[i].file, file) == 0) found = true, boots = d[i].boots;
+		else others += d[i].boots && !d[i].marked;
 	}
 	free(d);
 	if (!found) return reply(req, "That disk isn't on the SD card.", NULL);
-	if (boots && booting == 1) return reply(req, "That's the only disk that can start up your Mac.", NULL);
-	if (disk_job.state == JOB_RUNNING) return reply(req, "Wait until the disk that's coming in is done.", NULL);
-	/* The Mac holds the disk open: stop it first, and keep it stopped until the restart */
-	if (!mac_pause()) return reply(req, "Your Mac didn't pause, so the disk wasn't removed. Try again.", NULL);
-	if (!disks_remove(file)) {
-		mac_resume();
-		return reply(req, "The Mini couldn't remove that disk from its SD card.", NULL);
+	if (undo[0] == '1') {
+		if (!disks_mark(file, false)) return reply(req, "The Mini couldn't write to its SD card.", NULL);
+		return reply(req, NULL, NULL);
 	}
+	if (boots && !others) return reply(req, "That's the only disk that can start up your Mac.", NULL);
+	if (disk_job.state == JOB_RUNNING) return reply(req, "Wait until the disk that's coming in is done.", NULL);
+	if (!disks_mark(file, true)) return reply(req, "The Mini couldn't write to its SD card.", NULL);
 	reply(req, NULL, NULL);
-	xTaskCreatePinnedToCore(restart_task, "remove", 4096, NULL, 5, NULL, 0);
+	xTaskCreatePinnedToCore(restart_task, "delete", 4096, NULL, 5, NULL, 0);
 	return ESP_OK;
 }
 
@@ -728,7 +734,7 @@ void disks_web_register(httpd_handle_t server)
 		{.uri = "/disks/link", .method = HTTP_POST, .handler = on_link},
 		{.uri = "/disks/ours", .method = HTTP_POST, .handler = on_ours},
 		{.uri = "/disks/restart", .method = HTTP_POST, .handler = on_restart},
-		{.uri = "/disks/remove", .method = HTTP_POST, .handler = on_remove},
+		{.uri = "/disks/delete", .method = HTTP_POST, .handler = on_delete},
 	};
 	for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) httpd_register_uri_handler(server, &uris[i]);
 }

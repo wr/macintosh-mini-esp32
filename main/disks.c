@@ -20,6 +20,7 @@
 #include "downloads.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -130,6 +131,86 @@ static bool volume_info(const char *path, char *name, size_t name_size, bool *bo
 	return false;
 }
 
+/* ---------------------------------------------------------------- deleted at restart */
+
+/* A disk to delete at the Mini's next start has an empty file of the same
+ * name in this folder. Making or removing one changes only the folder's
+ * entry for it, written as the file closes, so a power cut leaves the mark
+ * there or not, never half made. A Mac reading the card hides the folder. */
+#define MARKS BOARD_CARD_DIR "/.delete"
+
+static volatile bool any_marked;
+
+static void mark_path(const char *file, char *path, size_t size)
+{
+	snprintf(path, size, "%s/%s", MARKS, file);
+}
+
+static bool is_marked(const char *file)
+{
+	char path[300];
+	mark_path(file, path, sizeof(path));
+	struct stat st;
+	return stat(path, &st) == 0;
+}
+
+/* The marked files, as many as fit (read whole before any is deleted) */
+static int read_marks(char (*out)[80], int max)
+{
+	DIR *dir = board_card_state() == CARD_OK ? opendir(MARKS) : NULL;
+	if (!dir) return 0;
+	int n = 0;
+	struct dirent *e;
+	while (n < max && (e = readdir(dir)))
+		if (e->d_name[0] != '.' && strlen(e->d_name) < sizeof(out[0])) strlcpy(out[n++], e->d_name, sizeof(out[0]));
+	closedir(dir);
+	return n;
+}
+
+bool disks_mark(const char *file, bool on)
+{
+	if (!disks_valid_file(file)) return false;
+	char path[300];
+	mark_path(file, path, sizeof(path));
+	bool ok;
+	if (on) {
+		mkdir(MARKS, 0755);
+		FILE *f = fopen(path, "w");
+		ok = f && fclose(f) == 0;
+	} else {
+		ok = unlink(path) == 0 || errno == ENOENT;
+	}
+	char (*marks)[80] = heap_caps_malloc(DISKS_MAX * sizeof(*marks), MALLOC_CAP_SPIRAM);
+	int n = marks ? read_marks(marks, DISKS_MAX) : 0, live = 0;
+	for (int i = 0; i < n; i++) live += disks_valid_file(marks[i]);
+	free(marks);
+	any_marked = live > 0;
+	ESP_LOGI(TAG, "%s %s%s", on ? "marked" : "unmarked", file, ok ? "" : ": couldn't write to the card");
+	return ok;
+}
+
+bool disks_marked_any(void)
+{
+	return any_marked;
+}
+
+/* The disk goes before its mark: cut off between the two, the next start finds
+ * a mark with no disk and drops it. A disk that won't go loses its mark too,
+ * so it shows as it is, and can be deleted again. */
+void disks_delete_marked(void)
+{
+	any_marked = false;
+	char (*marks)[80] = heap_caps_malloc(DISKS_MAX * sizeof(*marks), MALLOC_CAP_SPIRAM);
+	int n = marks ? read_marks(marks, DISKS_MAX) : 0;
+	char path[300];
+	for (int i = 0; i < n; i++) {
+		if (disks_valid_file(marks[i])) disks_remove(marks[i]);	/* forgets it as the startup disk, if it was */
+		mark_path(marks[i], path, sizeof(path));
+		unlink(path);
+	}
+	free(marks);
+}
+
 /* ---------------------------------------------------------------- the list */
 
 #define NVS_NS "disks"
@@ -183,6 +264,7 @@ int disks_list(disk_info_t *out, int max)
 		strlcpy(d->file, e->d_name, sizeof(d->file));
 		d->size = (uint64_t)st.st_size;
 		d->ours = strcmp(d->file, DISK_NAME ".hda") == 0;
+		d->marked = is_marked(d->file);
 		if (!d->name[0]) {
 			strlcpy(d->name, d->file, sizeof(d->name));
 			char *dot = strrchr(d->name, '.');
@@ -573,7 +655,7 @@ static bool w_decide(char *why, size_t why_size)
 		char a[24], b[24];
 		disks_size_text(free_mb * 1024 * 1024, a, sizeof(a));
 		disks_size_text(need, b, sizeof(b));
-		SAY("The SD card has %s free, and that disk needs %s. Remove a disk to make room.", a, b);
+		SAY("The SD card has %s free, and that disk needs %s. Delete a disk to make room.", a, b);
 		return false;
 	}
 	card_name(in->entry, kind == KIND_DISK && partitioned ? ".hda" : ".dsk", in->file, sizeof(in->file));

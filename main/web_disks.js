@@ -135,19 +135,38 @@ var MiniDisks = (function () {
     // watching: the job this page started (a link, our disk, a copy), once known; -1 while it's
     // the next one after watchFrom
     var data = null, mode = "list", watching = 0, watchFrom = 0, added = null, error = "", timer = 0;
-    var restarting = false, wentDown = false, restartAt = 0, menu = null;
-    var ask = document.createElement("dialog");
+    var restarting = false, wentDown = false, sawBusy = false, restartAt = 0, menu = null;
+    // What Restart does, as the Mini tells the screen (web_screen.js): "asks" asks Mac OS
+    // first, through Maclock Status; "now" restarts at once; "busy" while Mac OS restarts
+    var how = "now";
+    var ask = document.createElement("dialog"), text = null;
     ask.className = "ask";
     document.body.appendChild(ask);
 
-    // The action is the default button, except one that can't be undone: then Cancel is
-    function confirm(text, yes, then, risky) {
-      ask.innerHTML = "<p>" + esc(text) + '</p><div class="acts"><button class="no' + (risky ? ' dflt" autofocus' : '"') +
+    // The action is the default button, except one that can't be undone: then Cancel is.
+    // text() is asked again if what Restart does changes while it's open.
+    function confirm(text_, yes, then, risky) {
+      text = text_;
+      ask.innerHTML = "<p>" + esc(text()) + '</p><div class="acts"><button class="no' + (risky ? ' dflt" autofocus' : '"') +
         ' type="button">Cancel</button><button class="yes' + (risky ? '"' : ' dflt" autofocus') + ' type="button">' + esc(yes) + "</button></div>";
       ask.querySelector(".no").onclick = function () { ask.close(); };
       ask.querySelector(".yes").onclick = function () { ask.close(); then(); };
       ask.showModal();
     }
+    // What a restart does to what's open on the Mac, as on the settings page's Restart
+    function unsaved() {
+      return how === "asks" ? "Open applications will quit first and ask you to save any changes." :
+        "Anything not saved will be lost.";
+    }
+
+    document.addEventListener("minirestart", function (e) {
+      how = e.detail;
+      if (ask.open && text) ask.querySelector("p").textContent = text();
+      if (!restarting) return;
+      if (how === "busy") sawBusy = true;
+      // Mac OS stopped restarting, and the Mini never went: a "Save changes?" was cancelled
+      else if (sawBusy && !wentDown) { restarting = false; mode = "list"; refresh(); }
+    });
 
     function poll(soon) {
       clearTimeout(timer);
@@ -156,8 +175,9 @@ var MiniDisks = (function () {
 
     function refresh() {
       list().then(function (j) {
-        // Restarting: the Mini answers once more before it goes; wait until it's back
-        if (restarting && !wentDown && Date.now() - restartAt < 20000) { poll(true); return; }
+        // Restarting: the Mini answers until it goes; wait until it's back, or Mac OS
+        // stops restarting. Neither in 15 s: nothing started, so show the disks again.
+        if (restarting && !wentDown && (sawBusy || Date.now() - restartAt < 15000)) { poll(true); return; }
         data = j;
         if (restarting) { restarting = false; mode = "list"; added = null; }
         var job = j.job;
@@ -186,19 +206,23 @@ var MiniDisks = (function () {
       return null;
     }
 
+    function failed() { error = "The Mini didn’t answer. Try again."; draw(); }
+
     function restart(file) {
       post("/disks/restart", file ? { file: file } : {}).then(function (j) {
         if (j.error) { error = j.error; draw(); return; }
-        going("Your Mac is restarting…");
-      }, function () { error = "The Mini didn’t answer. Try again."; draw(); });
+        going();
+      }, failed);
     }
 
-    function going(text) {
+    // While Mac OS restarts, applications can ask to save on the Mac's screen
+    function going() {
       restarting = true;
       wentDown = false;
+      sawBusy = how === "busy";	// a restart already under way
       restartAt = Date.now();
       closeMenu();
-      body.innerHTML = "<p>" + text + "</p>";
+      body.innerHTML = "<p>Your Mac is restarting…</p>";
       poll(true);
     }
 
@@ -221,11 +245,12 @@ var MiniDisks = (function () {
 
     function openMenu(row, d) {
       closeMenu();
-      var booting = data.disks.filter(function (x) { return x.boots; }).length;
+      // Another disk that can start up the Mac, and isn't being deleted
+      var others = data.disks.filter(function (x) { return x !== d && x.boots && !x.marked; }).length;
       var items = [
-        ["start", "Start Up from This", d.boots && !d.startup],
-        ["copy", "Download a Copy", true],
-        ["remove", "Remove…", !(d.boots && booting === 1)]
+        ["start", "Use as Startup Disk", d.boots && !d.startup && !d.marked],
+        ["copy", "Download", true],
+        d.marked ? ["undo", "Undo Delete", true] : ["delete", "Delete…", !d.boots || others > 0]
       ];
       menu = document.createElement("div");
       menu.className = "menu";
@@ -255,8 +280,9 @@ var MiniDisks = (function () {
       if (busy) h += jobBlock(job);
       h += '<div class="well dl">';
       data.disks.forEach(function (d, i) {
-        h += '<div class="dr">' + ICON + '<span class="nm"><span class="nl"><span class="n">' + esc(d.name) + "</span>" +
-          (d.startup ? '<span class="tag">Startup</span>' : "") + '</span><span class="z">' + size(d.size) + "</span></span>" +
+        var tag = d.marked ? '<span class="tag del">Deleted at Restart</span>' : d.startup ? '<span class="tag">Startup</span>' : "";
+        h += '<div class="dr' + (d.marked ? " gone" : "") + '">' + ICON + '<span class="nm"><span class="nl"><span class="n">' +
+          esc(d.name) + "</span>" + tag + '</span><span class="z">' + size(d.size) + "</span></span>" +
           (busy ? "" : '<button class="dots" type="button" data-i="' + i + '" aria-haspopup="menu" aria-label="' +
             esc("What to do with " + d.name) + '">' + DOTS + "</button>") + "</div>";
       });
@@ -303,28 +329,37 @@ var MiniDisks = (function () {
     function act(what, d) {
       error = "";
       if (what === "start")
-        confirm("Start up from " + quoted(d.name) + "? Your Mac restarts. Anything not saved will be lost.", "Restart",
+        confirm(function () { return "Start up from " + quoted(d.name) + "? Your Mac restarts. " + unsaved(); }, "Restart",
           function () { restart(d.file); });
       else if (what === "copy")
-        confirm("Download a copy of " + quoted(d.name) + " (" + size(d.size) + ")? Your Mac pauses while it downloads and " +
-          "carries on when it’s done.", "Download", function () {
-            watch();
-            var a = document.createElement("a");
-            a.href = "/disks/copy?file=" + encodeURIComponent(d.file);
-            a.download = d.file;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(refresh, 1500);
-          });
-      else if (what === "remove")
-        confirm("Remove " + quoted(d.name) + " from the SD card? This can’t be undone. Your Mac restarts without it. " +
-          "Anything not saved will be lost.", "Remove", function () {
-            post("/disks/remove", { file: d.file }).then(function (j) {
-              if (j.error) { error = j.error; draw(); return; }
-              going("Removing it and restarting your Mac…");
-            });
-          }, true);
+        confirm(function () {
+          return "Download a copy of " + quoted(d.name) + " (" + size(d.size) + ")? Your Mac pauses while it downloads and " +
+            "carries on when it’s done.";
+        }, "Download", function () {
+          watch();
+          var a = document.createElement("a");
+          a.href = "/disks/copy?file=" + encodeURIComponent(d.file);
+          a.download = d.file;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(refresh, 1500);
+        });
+      else if (what === "delete")
+        confirm(function () {
+          return "Delete " + quoted(d.name) + " from the SD card? Your Mac restarts without it, and it’s gone for good. " +
+            unsaved();
+        }, "Delete", function () {
+          post("/disks/delete", { file: d.file }).then(function (j) {
+            if (j.error) { error = j.error; draw(); return; }
+            going();
+          }, failed);
+        }, true);
+      else if (what === "undo")	// at once: nothing is lost by it
+        post("/disks/delete", { file: d.file, undo: 1 }).then(function (j) {
+          if (j.error) error = j.error;
+          refresh();
+        }, failed);
     }
 
     refresh();

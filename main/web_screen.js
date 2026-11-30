@@ -152,7 +152,12 @@
       shot.classList.remove("lost");
       if (m.data === ".") return;
       if (typeof m.data !== "string") screen(m.data);
-      else if (m.data.slice(0, 8) === "restart ") { restart = m.data.slice(8); show(shown); if (ask.open) asking(); }
+      else if (m.data.slice(0, 8) === "restart ") {
+        restart = m.data.slice(8);
+        show(shown);
+        if (ask.open) asking();
+        document.dispatchEvent(new CustomEvent("minirestart", { detail: restart }));	// the Disks window follows it too
+      }
       else state(m.data);
     };
     ws.onclose = lost;
