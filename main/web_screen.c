@@ -18,7 +18,11 @@
  *           rows' pixels, run after run. Little-endian.
  *   text    "using" (this page has the Mac), "watching", "taken" (another
  *           page took it), "." (nothing new for 2 s: a board that restarts
- *           never closes the connection, so the page goes by this)
+ *           never closes the connection, so the page goes by this); what
+ *           Restart does, whenever that changes: "restart now" (restarts the
+ *           Mini at once), "restart asks" (asks Mac OS first: applications
+ *           quit and can ask to save), "restart busy" (Mac OS is restarting;
+ *           Restart again restarts at once)
  * From the page (text):
  *   use                take the Mac
  *   m X Y              pointer to (X, Y)
@@ -28,7 +32,7 @@
  *   p TEXT             UTF-8 text for the Mac's clipboard (clip_esp32.cpp); the
  *                      page presses Command-V next
  *   r                  let go of every key and the button
- *   restart            restart, as the Mini's left button does
+ *   restart            restart, as the Mini's left button does (mac_link.h)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -36,6 +40,7 @@
 #include "board_controls.h"
 #include "clip_esp32.h"
 #include "control.h"
+#include "mac_link.h"
 #include "usb_input.h"
 
 #include <stdio.h>
@@ -83,6 +88,7 @@ extern void mac_key(int code, bool down);
 
 enum { SAY_NOTHING, SAY_USING, SAY_WATCHING, SAY_TAKEN, SAY_STILL_HERE };
 static const char *const say_text[] = {"", "using", "watching", "taken", "."};
+static const char *const restart_text[] = {"restart now", "restart asks", "restart busy"};	/* MAC_RESTART_... */
 
 /* A page is known by its connection's session context (a token the server
  * frees when the connection closes), not by its socket number, which the
@@ -92,6 +98,7 @@ typedef struct {
 	void *token;			/* NULL: free */
 	volatile bool fresh;		/* new: send everything */
 	volatile uint8_t say;		/* a text message waiting */
+	volatile int8_t restart_said;	/* the MAC_RESTART_... it was last told, or -1 */
 	bool closing;			/* a send failed; the server is closing it */
 	uint32_t pending[WEB_SCREEN_ROW_WORDS];
 	uint32_t palette_version;
@@ -238,6 +245,7 @@ static esp_err_t on_open(httpd_req_t *req)
 		p->fresh = true;
 		p->closing = false;
 		p->say = SAY_WATCHING;
+		p->restart_said = -1;
 		p->next_at = 0;
 	}
 	xSemaphoreGive(lock);
@@ -292,7 +300,7 @@ static void command(void *token, const char *s)
 	} else if (strcmp(s, "restart") == 0) {
 		let_go();
 		xSemaphoreGive(lock);
-		board_controls_press(2);	/* saves and flushes, then restarts the board */
+		board_controls_press(2);	/* asks Mac OS first, or saves, flushes and restarts */
 		return;
 	}
 	xSemaphoreGive(lock);
@@ -469,6 +477,7 @@ static void screen_task(void *arg)
 		web_screen_frame_t fr;
 		bool have = video_web_frame(&fr);
 		int64_t now = esp_timer_get_time();
+		int restart = mac_link_restart_mode();
 		bool any = false;
 		for (int i = 0; i < MAX_PAGES; i++) {
 			page_t *p = &pages[i];
@@ -483,6 +492,11 @@ static void screen_task(void *arg)
 			for (int w = 0; w < WEB_SCREEN_ROW_WORDS; w++) p->pending[w] |= rows[w];
 			if (!say && now - p->sent_at > QUIET_US) say = SAY_STILL_HERE;
 			int r = say ? send_frame(p, token, HTTPD_WS_TYPE_TEXT, (uint8_t *)say_text[say], strlen(say_text[say])) : SENT;
+			if (r == SENT && p->restart_said != restart) {	/* a busy page hears it next time */
+				int sent = send_frame(p, token, HTTPD_WS_TYPE_TEXT, (uint8_t *)restart_text[restart], strlen(restart_text[restart]));
+				if (sent == SENT) p->restart_said = (int8_t)restart;
+				if (sent == GONE) r = GONE;
+			}
 			if (r == SENT && have && now >= p->next_at) {
 				p->next_at = now + (using ? USING_US : WATCHING_US);
 				r = send_screen(p, token, &fr);

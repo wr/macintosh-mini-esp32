@@ -44,6 +44,23 @@ void mac_link_set_dim_level(int level);
 void mac_link_set_tz(int tz);
 void mac_link_play_chime(int chime);	/* downloads it first if it isn't on the card */
 
+/* Restart (the left button, the settings page) asks Mac OS first when Maclock
+ * Status can restart it (flag 64 and 'Mr' in mac/MiniLink.h), so each
+ * application quits and can ask to save; restart_now, given to
+ * mac_link_start_restarts, restarts the Mini once Mac OS has shut down. It's
+ * called at once when nothing in Mac OS can restart it, Mac OS doesn't take the
+ * restart within 10 s, or Restart is pressed again in the 20 s after it did. */
+enum { MAC_RESTART_NOW, MAC_RESTART_ASKS, MAC_RESTART_BUSY };
+void mac_link_start_restarts(void (*restart_now)(void));
+void mac_link_restart(void);
+int mac_link_restart_mode(void);	/* what Restart does now: MAC_RESTART_... */
+
+/* From the modem port (the 68k task) */
+void mac_link_heard_restarter(void);	/* an 'MS' from software that restarts Mac OS */
+bool mac_link_restart_asked(void);	/* flag 64 */
+void mac_link_restarting(bool ok, int err, int where);	/* 'Mr': the Mac OS error when not ok */
+void mac_link_mac_reset(void);	/* the Mac is starting again */
+
 #ifdef __cplusplus
 }
 #endif
