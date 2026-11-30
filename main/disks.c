@@ -159,6 +159,15 @@ static bool is_marked(const char *file, uint64_t size)
 	return same;
 }
 
+/* A mark that still holds: its disk is there, at the size the mark says */
+static bool mark_holds(const char *file)
+{
+	char path[300];
+	struct stat st;
+	snprintf(path, sizeof(path), "%s/%s", BOARD_CARD_DIR, file);
+	return disks_valid_file(file) && stat(path, &st) == 0 && is_marked(file, (uint64_t)st.st_size);
+}
+
 /* The marked files, as many as fit (read whole before any is deleted) */
 static int read_marks(char (*out)[80], int max)
 {
@@ -192,7 +201,7 @@ bool disks_mark(const char *file, bool on)
 	}
 	char (*marks)[80] = heap_caps_malloc(DISKS_MAX * sizeof(*marks), MALLOC_CAP_SPIRAM);
 	int n = marks ? read_marks(marks, DISKS_MAX) : 0, live = 0;
-	for (int i = 0; i < n; i++) live += disks_valid_file(marks[i]);
+	for (int i = 0; i < n; i++) live += mark_holds(marks[i]);
 	free(marks);
 	any_marked = live > 0;
 	ESP_LOGI(TAG, "%s %s%s", on ? "marked" : "unmarked", file, ok ? "" : ": couldn't write to the card");
@@ -204,22 +213,22 @@ bool disks_marked_any(void)
 	return any_marked;
 }
 
-/* The disk goes before its mark: cut off between the two, the next start finds
- * a mark with no disk and drops it. A disk that won't go loses its mark too,
- * so it shows as it is, and can be deleted again. */
+/* Once a start, as soon as the card is there: a disk marked after that waits
+ * for the next restart, as the page says. The disk goes before its mark: cut
+ * off between the two, the next start finds a mark with no disk and drops it.
+ * A disk that won't go loses its mark too, so it shows as it is, and can be
+ * deleted again. */
 void disks_delete_marked(void)
 {
-	any_marked = false;
+	static bool swept;
+	if (swept || board_card_state() != CARD_OK) return;
+	swept = true;
 	char (*marks)[80] = heap_caps_malloc(DISKS_MAX * sizeof(*marks), MALLOC_CAP_SPIRAM);
 	int n = marks ? read_marks(marks, DISKS_MAX) : 0;
 	char path[300];
 	for (int i = 0; i < n; i++) {
-		snprintf(path, sizeof(path), "%s/%s", BOARD_CARD_DIR, marks[i]);
-		struct stat st;
-		if (disks_valid_file(marks[i]) && stat(path, &st) == 0) {
-			if (is_marked(marks[i], (uint64_t)st.st_size)) disks_remove(marks[i]);	/* forgets it as the startup disk, if it was */
-			else ESP_LOGW(TAG, "kept %s: it isn't the disk that was deleted", marks[i]);
-		}
+		if (mark_holds(marks[i])) disks_remove(marks[i]);	/* forgets it as the startup disk, if it was */
+		else if (disks_valid_file(marks[i])) ESP_LOGW(TAG, "kept %s: it isn't the disk that was deleted", marks[i]);
 		mark_path(marks[i], path, sizeof(path));
 		unlink(path);
 	}

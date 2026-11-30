@@ -360,7 +360,7 @@ void setup_run(bool forced)
 	memset(&setup_state, 0, sizeof(setup_state));
 	card_state_t card = board_card_state();
 	disks_clean_up();
-	disks_delete_marked();	/* again as the Mac starts, if the card is only put in during setup */
+	disks_delete_marked();	/* before the web pages; as the Mac starts if the card goes in during setup */
 	setup_state.rom_ok = setup_rom_present();
 	setup_state.disk_ok = disk_present();
 	bool need_wifi = forced || !net_has_saved_network();

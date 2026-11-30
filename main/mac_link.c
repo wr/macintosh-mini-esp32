@@ -358,7 +358,11 @@ void mac_link_mac_reset(void)
 	memory = 0;
 	heard = false;
 	asked = false;
-	if ((restart_state == IDLE && !taken && !disks_marked_any()) || !restarter) return;
+	/* A disk marked before the Mac's first start waits for the next restart too */
+	static bool mac_ran;
+	bool again = mac_ran;
+	mac_ran = true;
+	if ((restart_state == IDLE && !taken && !(again && disks_marked_any())) || !restarter) return;
 	xTaskNotify(restarter, MAC_RESET, eSetBits);
 	vTaskSuspend(NULL);
 }
