@@ -40,6 +40,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "net.h"
+#include "mac_link.h"
 #include "serial_esp32.h"
 
 static const char *TAG = "macnet";
@@ -194,11 +195,13 @@ bool ether_init(void)
 
 void ether_exit(void) {}
 /* Called on every Mac restart (EMUL_OP_RESET), the one platform call there is:
- * the serial ports need resetting then too */
+ * the serial ports need resetting then too, and after a restart the Mini asked
+ * Mac OS for, the Mini restarts instead (this doesn't return then) */
 void ether_reset(void)
 {
 	net_protocols.clear();
 	SerialReset();
+	mac_link_mac_reset();
 }
 int16 ether_add_multicast(uint32 pb) { return noErr; }
 int16 ether_del_multicast(uint32 pb) { return noErr; }
