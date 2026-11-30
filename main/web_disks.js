@@ -349,7 +349,7 @@ var MiniDisks = (function () {
         confirm(function () {	// says what's lost only when Mac OS can't ask to save first
           return "Delete " + quoted(d.name) + " from the SD card? This can’t be undone." +
             (how === "asks" ? "" : " " + unsaved());
-        }, "Delete", function () {
+        }, "Delete and Restart", function () {
           post("/disks/delete", { file: d.file }).then(function (j) {
             if (j.error) { error = j.error; draw(); return; }
             going();
