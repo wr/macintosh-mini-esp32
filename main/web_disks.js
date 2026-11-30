@@ -346,9 +346,9 @@ var MiniDisks = (function () {
           setTimeout(refresh, 1500);
         });
       else if (what === "delete")
-        confirm(function () {
-          return "Delete " + quoted(d.name) + " from the SD card? Your Mac restarts without it, and it’s gone for good. " +
-            unsaved();
+        confirm(function () {	// says what's lost only when Mac OS can't ask to save first
+          return "Delete " + quoted(d.name) + " from the SD card? This can’t be undone." +
+            (how === "asks" ? "" : " " + unsaved());
         }, "Delete", function () {
           post("/disks/delete", { file: d.file }).then(function (j) {
             if (j.error) { error = j.error; draw(); return; }
