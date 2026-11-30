@@ -12,6 +12,7 @@ It's the ESP32 counterpart of the Pi build's [GPIO interposer](https://github.co
 - **Heights:** the screen's socket is only 4 mm tall, so J3 has 3 mm pins: they go all the way in and the screen's board sits 6.54 mm in front of the interposer, with the socket resting on J3's plastic. A header with the usual 6 mm pins bottoms out on the screen's board instead, with about 2 mm of bare pin showing. That brings the interposer close to the main board, so J2 is a short socket, 3.55 mm tall: the main board's link header has 4 mm pins, and about 1.7 mm of them shows between the two.
 - **Spacer:** J1 and J4 hold the P4 board firmly, but the interposer's top half is held off the screen only by J3 at the bottom. A printed post, stuck on the screen side with foam tape, rests on the back of the screen and stops the stack tipping toward it. See [`../p4-spacer/`](../p4-spacer/).
 - **P4 side:** J1 and J4, two 2×13 sockets, plug onto the P4 board's pin headers. The P4 board sits a quarter turn round with its parts facing the screen. Seen from inside the clock, its USB-C port and card slot are on the left, and its Ethernet and USB-A jacks are on the right, where the interposer is cut away so the jacks have room and a keyboard or mouse can plug in.
+- **Speaker:** plug the clock's speaker into the P4 board's own speaker header, not the main board's `Spkr` socket, which stays empty. The P4 board drives the speaker itself, so a speaker plugged into the main board gives a silent Mini. It isn't checked yet whether the speaker's 1.25 mm PicoBlade plug fits the P4 board's header.
 - The interposer's top edge is 5.7 mm above the top of the screen's board, and the P4 board's top edge is 4.1 mm above it.
 - The spacing between the P4 board's two headers (46.5 mm, slightly off the 2.54 mm grid) comes from Waveshare's own layout drawing in its schematic PDF, and was checked against a real board with a 1:1 print.
 
@@ -60,7 +61,7 @@ Pins 20 and 25 of the P4 board's left header, both ground, aren't connected on t
 
 ## Dial, buttons and battery
 
-Both chips are on the main board now, at the same I2C addresses as before. Its TCA9554 input chip (0x20) reads the dial and both buttons and pulls INT low whenever one of them changes, so the firmware only reads it then. Its MAX17048 fuel gauge (0x36) reports the battery's charge in percent as well as its voltage. They share the P4 board's own I2C bus (GPIO 7 data, GPIO 8 clock) with its audio codec at 0x18.
+Both chips are on the main board now, at the same I2C addresses as before. Its TCA9554 input chip (0x20) reads the dial and both buttons and pulls INT low whenever one of them changes, so the firmware only reads it then. Its MAX17048 fuel gauge (0x36) reports the battery's charge in percent as well as its voltage. They share the P4 board's own I2C bus (GPIO 7 data, GPIO 8 clock) with its audio codec at 0x18. Both chips run from the battery ahead of the clock's power switch, so they answer whenever a battery is connected, with the clock switched on or off. With no battery at all, and the P4 board running from USB-C alone, neither of them answers.
 
 The main board has no pull-ups on SDA, SCL or INT. Waveshare's schematic shows 2.2 kΩ pull-ups for SDA and SCL on the P4 board, so the interposer adds none there. INT is an open-drain output, so R1 on the interposer pulls it up to the P4 board's 3.3 V.
 
@@ -76,7 +77,7 @@ The link's AUDIO pin is left unconnected. P4 builds play sound through the P4 bo
 
 - The screen's pin map in the table above.
 - The dial and buttons through the main board's TCA9554 at 0x20 on GPIO 7 (SDA) and GPIO 8 (SCL): P0 is dial B, P1 dial A, P2 SW2 and P3 SW1. Its INT line on GPIO 6 goes low on any change, a dial step or a button press or release, and stays low until the firmware reads the chip. GPIO 6 can wake the P4 from sleep, as SW1 does today.
-- A missing input chip. The main board powers it from the battery after the clock's power switch, so with the switch off and the P4 board running from USB-C alone, nothing answers at 0x20 and the dial and buttons don't work. The fuel gauge is powered from the battery ahead of the switch, so it stays on.
+- Missing chips. With no battery connected and the P4 board running from USB-C alone, nothing answers at 0x20 or 0x36, so the dial, the buttons and the battery reading don't work. The firmware should cope with that, but expect it only when there's no battery: with a battery connected, both chips answer whether the clock is switched on or off.
 - The battery through the main board's MAX17048 at 0x36. The main board's [README](https://github.com/wr/macintosh-mini/tree/main/maclock-pcb#design-notes) has two rules for it: never set `MODE.EnSleep`, and write `VRESET` down to 2.5 V at start-up.
 - Nothing on the speaker side: sound stays on the P4 board's own amplifier.
 
