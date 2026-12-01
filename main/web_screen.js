@@ -153,11 +153,20 @@
       heard = performance.now();
       shot.classList.remove("lost");
       if (m.data === ".") return;
+      if (m.data === "d") { blink(); return; }
       if (typeof m.data !== "string") screen(m.data);
       else if (m.data.slice(0, 8) === "restart ") { restart = m.data.slice(8); show(shown); if (ask.open) asking(); }
       else state(m.data);
     };
     ws.onclose = lost;
+  }
+  // The case's activity light: lit for a moment each time the Mini says the
+  // Mac's disk was busy ("d"), so it flickers while the disk works
+  var led = $("led"), ledOff = 0;
+  function blink() {
+    led.classList.add("on");
+    clearTimeout(ledOff);
+    ledOff = setTimeout(function () { led.classList.remove("on"); }, 60);
   }
   function lost() {
     if (ws) { ws.onclose = ws.onmessage = null; try { ws.close(); } catch (e) {} ws = null; }
