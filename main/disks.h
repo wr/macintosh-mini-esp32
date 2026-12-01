@@ -23,6 +23,7 @@ typedef struct {
 	bool boots;	/* it has a System Folder: it can start up the Mac */
 	bool ours;	/* our Mac OS 8.1 disk */
 	bool startup;	/* the one that starts up the Mac */
+	bool marked;	/* deleted at the Mini's next start */
 } disk_info_t;
 
 /* Every disk on the card, the startup disk first. */
@@ -38,6 +39,11 @@ void disks_add_prefs(void);
 /* Remove what an interrupted transfer left (before anything starts one). */
 void disks_clean_up(void);
 bool disks_remove(const char *file);
+/* Delete a disk at the Mini's next start, or not after all. The mark is on
+ * the card, so a power cut keeps it. */
+bool disks_mark(const char *file, bool on);
+bool disks_marked_any(void);	/* marked since the Mini started; doesn't touch the card */
+void disks_delete_marked(void);	/* once a start, before the web pages and the Mac */
 bool disks_valid_file(const char *file);	/* a disk on the card, by its plain name */
 void disks_size_text(uint64_t bytes, char *out, size_t size);	/* "1.8 GB", "500 MB" */
 

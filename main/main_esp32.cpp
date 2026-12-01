@@ -289,9 +289,11 @@ static bool find_on_card(const char *const *suffixes, char *path, size_t size)
 
 /* Every disk on the card, the startup disk first: the Mac starts from the
  * first one that can (Basilisk II clears its own startup-disk setting). A
- * prefs file on the card that names disks keeps them. */
+ * prefs file on the card that names disks keeps them. Disks deleted in the
+ * Disks window go first, before the Mac has them open. */
 extern "C" void disks_add_prefs(void)
 {
+	disks_delete_marked();
 	if (PrefsFindString("disk")) return;
 	disk_info_t *d = (disk_info_t *)heap_caps_malloc(DISKS_MAX * sizeof(disk_info_t), MALLOC_CAP_SPIRAM);
 	int n = d ? disks_list(d, DISKS_MAX) : 0;

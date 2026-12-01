@@ -156,7 +156,12 @@
       if (m.data === ".") return;
       if (m.data === "d") { blink(); return; }
       if (typeof m.data !== "string") screen(m.data);
-      else if (m.data.slice(0, 8) === "restart ") { restart = m.data.slice(8); show(shown); if (ask.open) asking(); }
+      else if (m.data.slice(0, 8) === "restart ") {
+        restart = m.data.slice(8);
+        show(shown);
+        if (ask.open) asking();
+        document.dispatchEvent(new CustomEvent("minirestart", { detail: restart }));	// the Disks window follows it too
+      }
       else state(m.data);
     };
     ws.onclose = lost;
@@ -350,7 +355,7 @@
   // The open dialog changes with what Restart does, so it never promises what won't happen
   function asking() {
     var a = ASK[restart] || ASK.now;
-    ask.querySelector("p").textContent = a[0];
+    ask.querySelector("p").textContent = a[0].replace(/ (\S+)$/, "\u00a0$1");	// the last two words together
     $("yes").textContent = a[1];
   }
   $("restart").addEventListener("click", function () { asking(); ask.showModal(); });

@@ -122,5 +122,9 @@ docs/wiring.md           screen wiring
   front; from another application the Finder's restart stalls after the first save prompt. At the
   Mac's reset that follows (`ether_reset`) the Mini restarts itself. Without Maclock Status, with
   no answer in 10 s, or pressed again while Mac OS restarts, Restart restarts at once.
+- Deleting a disk in the Disks window only marks it, because Mac OS has the disk open: a file of
+  the same name in the card's `.delete` folder, holding the disk's size. Marked disks are deleted
+  at the next start, before the web pages and Basilisk II start; a disk whose size no longer
+  matches its mark stays. While one is marked, Special > Restart in Mac OS restarts the Mini too.
 - Sound is 16-bit stereo. The Mac sees 22254.5 Hz; the speaker runs at 22050 Hz because the ES8311
   has no clock setting for 22254.5.

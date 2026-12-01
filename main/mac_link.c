@@ -10,6 +10,7 @@
 #include "mac_link.h"
 #include "audio_esp32.h"
 #include "board.h"
+#include "disks.h"
 #include "net.h"
 #include "settings.h"
 #include "setup.h"
@@ -361,9 +362,10 @@ void mac_link_restarting(bool ok, int err, int where)
 }
 
 /* Called at every Mac start, the first included. After a restart the Mini
- * asked Mac OS for, the Mini restarts now (chime, a waiting update): hold the
- * Mac here so it doesn't start Mac OS again meanwhile. Special > Restart on
- * its own restarts only Mac OS, as before. */
+ * asked Mac OS for, or with a disk marked to delete at restart, the Mini
+ * restarts now (chime, a waiting update, the disk deleted): hold the Mac here
+ * so it doesn't start Mac OS again meanwhile. Otherwise Special > Restart
+ * restarts only Mac OS, as before. */
 void mac_link_mac_reset(void)
 {
 	mac_start_ms = (uint32_t)(esp_timer_get_time() / 1000);
@@ -371,7 +373,11 @@ void mac_link_mac_reset(void)
 	memory = 0;
 	heard = false;
 	asked = false;
-	if ((restart_state == IDLE && !taken) || !restarter) return;
+	/* A disk marked before the Mac's first start waits for the next restart too */
+	static bool mac_ran;
+	bool again = mac_ran;
+	mac_ran = true;
+	if ((restart_state == IDLE && !taken && !(again && disks_marked_any())) || !restarter) return;
 	xTaskNotify(restarter, MAC_RESET, eSetBits);
 	vTaskSuspend(NULL);
 }
