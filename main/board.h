@@ -9,8 +9,10 @@
 #include <stdint.h>
 
 /* Where the memory card is mounted. The ROM, disk images, prefs and PRAM
- * all live in its root folder. */
+ * all live in its root folder. (The tests in tests/ make it a folder.) */
+#ifndef BOARD_CARD_DIR
 #define BOARD_CARD_DIR "/sd"
+#endif
 
 /* The panel is 480x640 portrait; the Mac sees it as 640x480 landscape. */
 #define BOARD_PANEL_W 480
