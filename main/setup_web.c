@@ -483,7 +483,7 @@ static esp_err_t mac_page(httpd_req_t *req, const char *note, const char *bad_na
 	        "<meta name=\"color-scheme\" content=\"light\"><link rel=\"icon\" type=\"image/png\" href=\"/favicon.png\"><title>Macintosh Mini</title><style>%s%s</style></head><body>"
 	        "<div id=\"desk\"><div id=\"mac\"><div class=\"bezel\">"
 	        "<div id=\"shot\"><canvas id=\"scr\" width=\"640\" height=\"480\" tabindex=\"0\" aria-label=\"The Mac's screen\"></canvas>"
-	        "<div id=\"pill\"></div></div><div class=\"chin\"><span>Macintosh Mini</span><i></i></div></div>"
+	        "<div id=\"pill\"></div></div><div class=\"chin\"><i></i></div></div>"
 	        /* The buttons under the screen, each with a line icon drawn for this page */
 	        "<div class=\"tools\"><button id=\"restart\" type=\"button\">" ICON "<path d=\"M13.2 8.6A5.3 5.3 0 1 1 11.6 4\"/><path d=\"M12.2 1.6v2.9H9.3\"/></svg>"
 	        "<span>Restart</span></button><button id=\"cmd\" type=\"button\">" ICON

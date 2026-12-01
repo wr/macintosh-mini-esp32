@@ -17,7 +17,6 @@
   function want(on) { wanted = on; }
   var touch = matchMedia("(pointer: coarse)").matches;
   var WATCH = (touch ? "Tap" : "Click") + " to use your Mac";
-  var TAKEN = "Your Mac is in use from another browser. " + (touch ? "Tap" : "Click") + " to use it here.";
   var LOST = "Can't reach your Mini. Trying again…";
   var RESTARTING = "Restarting…";
   // What Restart does, as the Mini says: "now" restarts it at once, "asks" asks
@@ -138,7 +137,7 @@
       if (s === "taken") want(false);
       cmdUp();
       mods = { 225: false, 226: false, 224: false };
-      show(ownScreen ? "" : s === "taken" ? TAKEN : WATCH);
+      show(ownScreen ? "" : WATCH);	// taken by another browser too: a click takes it back
     }
   }
 
