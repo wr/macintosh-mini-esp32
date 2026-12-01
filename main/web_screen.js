@@ -166,7 +166,7 @@
   function blink() {
     led.classList.add("on");
     clearTimeout(ledOff);
-    ledOff = setTimeout(function () { led.classList.remove("on"); }, 60);
+    ledOff = setTimeout(function () { led.classList.remove("on"); }, 80);
   }
   function lost() {
     if (ws) { ws.onclose = ws.onmessage = null; try { ws.close(); } catch (e) {} ws = null; }
