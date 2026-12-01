@@ -15,7 +15,7 @@
   box-shadow:inset 1px 1px 0 #f7f7f9,inset -1px -1px 0 #b9b9c0,0 8px 22px rgba(20,20,50,.16),0 1px 3px rgba(20,20,50,.12)}
 .chin{display:flex;align-items:center;justify-content:flex-end;height:30px;padding:0 4px}
 /* The activity light: dark until the Mac reads or writes its disk (web_screen.js) */
-.chin i{width:12px;height:4px;border-radius:1px;background-color:#57431f;box-shadow:inset 0 1px 1px rgba(0,0,0,.35),0 0 0 rgba(255,170,40,0);
+.chin i{width:13px;height:3px;border-radius:2px;background-color:#57431f;box-shadow:inset 0 1px 1px rgba(0,0,0,.35),0 0 0 rgba(255,170,40,0);
   transition:background-color 40ms ease,box-shadow 40ms ease}
 .chin i.on{background-color:#ffad2a;box-shadow:inset 0 -1px 0 rgba(0,0,0,.2),0 0 5px rgba(255,170,40,.75)}
 /* The screen's corners follow the ones Mac OS draws (5 of its pixels; web_screen.js scales --sr) */
