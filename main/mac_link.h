@@ -50,7 +50,7 @@ void mac_link_web_password_off(void);	/* Mac OS can turn it off, not set one: th
 bool mac_link_set_name(const char *typed);	/* cleaned as the settings page does; false if it can't be used */
 
 /* Restart (the left button, the settings page) asks Mac OS first when Maclock
- * Status can restart it (flag 64 and 'Mr' in mac/MiniLink.h), so each
+ * Status can restart it (flag 64 and 'Mr' in MiniLink.h), so each
  * application quits and can ask to save; restart_now, given to
  * mac_link_start_restarts, restarts the Mini once Mac OS has shut down. It's
  * called at once when nothing in Mac OS can restart it, Mac OS doesn't take the
@@ -61,7 +61,7 @@ void mac_link_restart(void);
 int mac_link_restart_mode(void);	/* what Restart does now: MAC_RESTART_... */
 
 /* Mac OS's memory, as Maclock Status reports it with each 'MS' (p1 and p2 in
- * mac/MiniLink.h), for System Stats. MAC_MEM_OK fills in all of it and what's
+ * MiniLink.h), for System Stats. MAC_MEM_OK fills in all of it and what's
  * free, in bytes. Otherwise: MAC_MEM_STARTING in Mac OS's first minute,
  * MAC_MEM_OLD when what asks for the status doesn't say (an older Maclock
  * Status), MAC_MEM_NONE when nothing asks (no Maclock Status). */

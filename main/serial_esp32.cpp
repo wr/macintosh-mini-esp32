@@ -2,9 +2,10 @@
  * serial_esp32.cpp - the Mac's serial ports
  *
  * Nothing is wired to them. The modem port is the Mini's own instead: software
- * in Mac OS (Maclock Status and Maclock Setup, mac/) writes requests to it and
+ * in Mac OS (Maclock Status and Maclock Setup, github.com/wr/maclock-software)
+ * writes requests to it and
  * reads the replies, to show the Mini's status and change its settings. The
- * requests, the replies and every block are described in mac/MiniLink.h; the
+ * requests, the replies and every block are described in that repo's mac/MiniLink.h; the
  * Pi build answers the same ones from a program on its emulator's modem port.
  * Each request is answered as soon as it's written, so a reply is always
  * waiting by the time the Mac asks how many bytes there are.
