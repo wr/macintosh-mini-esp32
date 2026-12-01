@@ -202,6 +202,12 @@ static volatile bool mac_started;
 bool mac_started_flag(void) { return mac_started; }
 extern "C" bool mac_running(void) { return mac_started; }
 
+extern "C" void mac_about(int *cpu, uint32_t *ram)
+{
+	*cpu = mac_started ? CPUType : 0;
+	*ram = mac_started ? RAMSize : 0;
+}
+
 /* The 68k checks for a pause every 65536 instructions, about 20 ms. Between
  * instructions no disk call is half done, so after a flush the files are whole. */
 extern "C" bool mac_pause(void)

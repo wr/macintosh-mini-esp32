@@ -1,5 +1,6 @@
 /*
- * settings.h - the owner's settings: startup chime, time zone, night dimming
+ * settings.h - the owner's settings: the Mini's name, startup chime, time zone,
+ * night dimming
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -17,7 +18,11 @@ extern "C" {
 #define DIM_SUNSET (24 * 60)
 #define DIM_SUNRISE (24 * 60 + 1)
 
+#define SETTINGS_NAME_DEFAULT "macintosh-mini"
+#define SETTINGS_NAME_MAX 32	/* what a router takes; .local names may be longer */
+
 typedef struct {
+	char hostname[64];	/* the Mini's name on the network: its page is at hostname.local */
 	char chime[40];	/* file name without .wav ("StartupMacII"), or "" for none */
 	char tz_name[48];	/* "America/New_York" */
 	bool dim_on;
@@ -33,6 +38,11 @@ extern const chime_t settings_chimes[];	/* ends with a NULL name */
 
 void settings_load(settings_t *s);
 bool settings_save(const settings_t *s);	/* also applies the time zone and dimming */
+/* Makes a name the owner typed into a host name, in place: no spaces at the
+ * ends, lower case, other spaces and underscores as hyphens. False if it still
+ * isn't one (empty, over SETTINGS_NAME_MAX, other characters, or a hyphen at
+ * either end). */
+bool settings_hostname_clean(char *name);
 const char *settings_tz_rule(const char *tz_name);	/* POSIX rule, or NULL if unknown */
 int settings_tz_count(void);	/* the zones the Mini knows, in alphabetical order */
 const char *settings_tz_name(int i);	/* "America/New_York", or NULL past the end */

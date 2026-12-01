@@ -45,6 +45,7 @@ extern setup_state_t setup_state;
 
 void setup_web_start(void);	/* the phone pages; stays up while the Mac runs, for settings */
 void setup_web_scan(void);	/* look for networks to offer */
+void setup_web_name(const char *name);	/* the Mini's name changed: answer to name.local */
 void setup_dns_start(void);	/* answers every name with the hotspot's address */
 void setup_dns_stop(void);
 bool setup_rom_present(void);

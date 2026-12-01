@@ -40,7 +40,7 @@ resource 'MENU' (129) {
 };
 
 resource 'MENU' (130) {
-	130, textMenuProc, 0, enabled, "Edit",	/* nothing to edit: for desk accessories */
+	130, textMenuProc, 0, enabled, "Edit",	/* for desk accessories, and the name while it's being typed */
 	{
 		"Undo", noIcon, "Z", noMark, plain;
 		"-", noIcon, noKey, noMark, plain;
@@ -48,6 +48,21 @@ resource 'MENU' (130) {
 		"Copy", noIcon, "C", noMark, plain;
 		"Paste", noIcon, "V", noMark, plain;
 		"Clear", noIcon, noKey, noMark, plain;
+		"Select All", noIcon, "A", noMark, plain;
+	}
+};
+
+/* A name the Mini can't take: the same words as the settings page */
+resource 'ALRT' (200) {
+	{0, 0, 104, 360}, 200,
+	{OK, visible, sound1; OK, visible, sound1; OK, visible, sound1; OK, visible, sound1},
+	alertPositionParentWindowScreen
+};
+
+resource 'DITL' (200) {
+	{
+		{72, 278, 92, 346}, Button { enabled, "OK" };
+		{12, 74, 62, 346}, StaticText { disabled, "The name didn't change. Use up to 32 letters, numbers and hyphens, with no hyphen at either end." };
 	}
 };
 

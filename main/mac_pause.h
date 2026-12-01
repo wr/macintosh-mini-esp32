@@ -1,11 +1,13 @@
 /*
- * mac_pause.h - holding the Mac still while its disks are copied
+ * mac_pause.h - holding the Mac still while its disks are copied, and what
+ * the Mac is
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -17,6 +19,10 @@ extern "C" {
 bool mac_pause(void);
 void mac_resume(void);	/* carry on where it was */
 bool mac_running(void);	/* the Mac has started */
+
+/* For System Stats: the 680x0 (2 to 4) and the Mac's RAM in bytes; 0
+ * until the Mac has started */
+void mac_about(int *cpu, uint32_t *ram);
 
 #ifdef __cplusplus
 }

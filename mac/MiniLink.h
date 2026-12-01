@@ -23,6 +23,10 @@
  *        chime (word), chime count (word), network name (Str32, then a pad
  *        byte), IP address (Str15). 62 bytes. p0 1: the asker restarts Mac OS
  *        when flag 64 asks it to, and says so with 'Mr' (Maclock Status does).
+ *        p1, p2: Mac OS's memory in 64 KB units, all of it and what's free for
+ *        applications (TempFreeMem), for the Mini's System Stats; 0 and 0 when
+ *        not known (Maclock Status before it said, or before the Process
+ *        Manager has started).
  *   'MC' chimes: count (byte), then each name (Pascal strings), numbered from 1
  *   'MP' settings: version (word, 1), brightness (word, 2-100), flags (word:
  *        16 night dimming on, 32 the time zone has a place, so sunset and
@@ -49,6 +53,16 @@
  *        at once instead; p1 and p2 the Mac OS error then and where it
  *        happened, for the Mini's log. Once Mac OS has shut down, the Mini
  *        restarts itself.
+ *   'MN' the Mini's name on the network (its pages are at name.local): Str32,
+ *        then a pad byte. 34 bytes. A Mini from before replies with length 0.
+ *   'Mn' set the name, 4 characters a request: p0 where they go (0, 4, 8 ...,
+ *        in order), p1 and p2 two characters each, the first in the high byte.
+ *        A 0 character ends the name; the request with it sets the name.
+ *        Replies 0, or -50 (paramErr) for a name the Mini can't take (empty,
+ *        over 32, characters other than letters, numbers, hyphens, spaces and
+ *        underscores, or a hyphen at either end): then nothing changes. The
+ *        Mini cleans it as its settings page does ("Kitchen Mac" is
+ *        kitchen-mac); ask 'MN' for the name it took.
  *
  * Mini software already out there keeps sending these, so a new Mini answers
  * all of them the same way; new things are only ever added. On a Mac that
@@ -76,6 +90,8 @@ enum {
 	kSetBrightnessCall = 0x4D62,	/* 'Mb' */
 	kPlayChimeCall = 0x4D70,	/* 'Mp' */
 	kRestartingCall = 0x4D72,	/* 'Mr' */
+	kNameCall = 0x4D4E,	/* 'MN' */
+	kSetNameCall = 0x4D6E,	/* 'Mn' */
 	kLinkVersion = 1,
 
 	kHasBattery = 1,
@@ -85,6 +101,7 @@ enum {
 	kSunKnown = 32,
 	kRestartAsked = 64,	/* in 'MS' flags */
 	kCanRestart = 1,	/* 'MS' p0 */
+	kMemoryUnit = 16,	/* 'MS' p1 and p2 count 1 << 16 bytes */
 
 	kSunset = 24 * 60,
 	kSunrise = 24 * 60 + 1,
@@ -268,6 +285,14 @@ static __attribute__((unused)) OSErr LinkControl2(short code, short value, short
 	short result = 0;
 	unsigned short n = 0;
 	OSErr err = LinkAsk(code, value, value2, 0, &result, sizeof(result), &n, kLinkTicks);
+	return err ? err : n >= 2 ? result : controlErr;
+}
+
+static __attribute__((unused)) OSErr LinkControl3(short code, short value, short value2, short value3)
+{
+	short result = 0;
+	unsigned short n = 0;
+	OSErr err = LinkAsk(code, value, value2, value3, &result, sizeof(result), &n, kLinkTicks);
 	return err ? err : n >= 2 ? result : controlErr;
 }
 

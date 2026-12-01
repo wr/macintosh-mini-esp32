@@ -9,15 +9,14 @@
   var cmd = $("cmd"), fsb = $("fs"), kb = $("kb"), kbin = $("kbin"), clipin = $("clipin"), ask = $("ask");
   var cx = cv.getContext("2d");
   var W = 640, H = 480, img = cx.createImageData(W, H), pal = new Uint8Array(768);
-  var ws = null, using = false, cmdOn = false, ctl = false, leaving = false, queue = Promise.resolve();
+  var ws = null, using = false, cmdOn = false, ctl = false, queue = Promise.resolve();
   var ownScreen = false;
-  // Using the Mac carries over a reload of this tab (saving the settings reloads it)
+  // Using the Mac picks up again when the connection comes back (the Mini
+  // restarting); a page opened or reloaded starts out watching, until a click
   var wanted = false;
-  try { wanted = sessionStorage.getItem("using") === "1"; } catch (e) {}
-  function want(on) { wanted = on; try { sessionStorage.setItem("using", on ? "1" : ""); } catch (e) {} }
+  function want(on) { wanted = on; }
   var touch = matchMedia("(pointer: coarse)").matches;
   var WATCH = (touch ? "Tap" : "Click") + " to use your Mac";
-  var TAKEN = "Your Mac is in use from another browser. " + (touch ? "Tap" : "Click") + " to use it here.";
   var LOST = "Can't reach your Mini. Trying again…";
   var RESTARTING = "Restarting…";
   // What Restart does, as the Mini says: "now" restarts it at once, "asks" asks
@@ -30,25 +29,36 @@
   };
 
   if (touch) document.body.classList.add("coarse");
-  if (touch) cmd.textContent = "⌘";
+  if (touch) {	// the ⌘ alone, to keep the row short
+    cmd.setAttribute("aria-label", "Command");
+    cmd.querySelector("span").hidden = true;
+  }
   if (!(document.fullscreenEnabled || document.webkitFullscreenEnabled)) fsb.hidden = true;
 
   // ------------------------------------------------------------ size
   // Whole-number scales keep the Mac's pixels sharp; smaller screens fit.
+  // An element's padding and borders, left and right
+  function across(el) {
+    var c = getComputedStyle(el);
+    return parseFloat(c.paddingLeft) + parseFloat(c.paddingRight) + parseFloat(c.borderLeftWidth) + parseFloat(c.borderRightWidth);
+  }
+  var bezel = document.querySelector(".bezel");
   function fit() {
     var full = (document.fullscreenElement || document.webkitFullscreenElement) === shot;
     // Room left for the screen: the page's margins, the bezel, the buttons
     // below it and, side by side, the Settings window
-    var aw, ah, side = innerWidth - 430 >= 640;
+    var aw, ah, side = innerWidth - 440 >= 640;
     if (full) { aw = innerWidth; ah = innerHeight; }
-    else if (side) { aw = innerWidth - 430; ah = innerHeight - 160; }
-    else { aw = Math.min(innerWidth, document.documentElement.clientWidth) - (innerWidth > 700 ? 76 : 56); ah = Infinity; }
+    else if (side) { aw = innerWidth - 440; ah = innerHeight - 140; }
+    else { aw = Math.min(innerWidth, document.documentElement.clientWidth) - across(document.body) - across(bezel) - across(shot); ah = Infinity; }
     desk.className = side || full ? "side" : "stack";
     var s = Math.min(aw / W, ah / H);
     if (s >= 1) s = Math.floor(s);
     cv.style.width = Math.round(W * s) + "px";
     cv.style.height = Math.round(H * s) + "px";
     cv.style.imageRendering = s >= 1 ? "pixelated" : "auto";
+    // Mac OS rounds the screen's corners 5 pixels; the frame around it follows
+    shot.style.setProperty("--sr", (5 * s).toFixed(1) + "px");
   }
   addEventListener("resize", fit);
   document.addEventListener("fullscreenchange", function () { fit(); cv.focus(); });
@@ -127,7 +137,7 @@
       if (s === "taken") want(false);
       cmdUp();
       mods = { 225: false, 226: false, 224: false };
-      show(ownScreen ? "" : s === "taken" ? TAKEN : WATCH);
+      show(ownScreen ? "" : WATCH);	// taken by another browser too: a click takes it back
     }
   }
 
@@ -144,11 +154,20 @@
       heard = performance.now();
       shot.classList.remove("lost");
       if (m.data === ".") return;
+      if (m.data === "d") { blink(); return; }
       if (typeof m.data !== "string") screen(m.data);
       else if (m.data.slice(0, 8) === "restart ") { restart = m.data.slice(8); show(shown); if (ask.open) asking(); }
       else state(m.data);
     };
     ws.onclose = lost;
+  }
+  // The case's activity light: lit for a moment each time the Mini says the
+  // Mac's disk was busy ("d"), so it flickers while the disk works
+  var led = $("led"), ledOff = 0;
+  function blink() {
+    led.classList.add("on");
+    clearTimeout(ledOff);
+    ledOff = setTimeout(function () { led.classList.remove("on"); }, 80);
   }
   function lost() {
     if (ws) { ws.onclose = ws.onmessage = null; try { ws.close(); } catch (e) {} ws = null; }
@@ -246,7 +265,7 @@
   // Keys other than modifiers the Mac has down. While Command is down, a Mac's
   // browser never says a key went up, so those are let go when Command goes
   // down or up, and keys pressed with Command are tapped
-  var downKeys = {};
+  var downKeys = {}, commandDown = false;
   function upAll() { for (var d in downKeys) send("k " + d + " 0"); downKeys = {}; }
   function isCommand(u) { return u === 227 || u === 231; }
   // Caps lock: a Mac's key stays down while locked. Browsers on a Mac already
@@ -291,7 +310,7 @@
     e.preventDefault();
     if (e.repeat) return;	// the Mac repeats keys itself
     if (u === 57) { caps(e); return; }
-    if (isCommand(u)) upAll();
+    if (isCommand(u)) { upAll(); commandDown = true; }
     if (u >= 224) { if (mods[u & ~4] !== undefined) mods[u & ~4] = true; }
     else syncMods(e);
     if ((e.metaKey || cmdOn) && u < 224) { tap(u); setTimeout(cmdUp, 60); return; }
@@ -304,13 +323,13 @@
     if (u === undefined) return;
     e.preventDefault();
     if (u === 57) { caps(e); return; }
-    if (isCommand(u)) upAll();
+    if (isCommand(u)) { upAll(); commandDown = false; }
     if (u >= 224 && mods[u & ~4] !== undefined) mods[u & ~4] = false;
     send("k " + u + " 0");	// the Mini ignores keys that aren't down
     delete downKeys[u];
   });
   // Anything held when the page loses the keyboard is let go
-  function letGo() { send("r"); mods = { 225: false, 226: false, 224: false }; downKeys = {}; }
+  function letGo() { send("r"); mods = { 225: false, 226: false, 224: false }; downKeys = {}; commandDown = false; }
   cv.addEventListener("blur", function () { if (using && !cmdOn && !pasting) letGo(); });
   addEventListener("blur", function () { if (using) { letGo(); cmdUp(); } });
 
@@ -365,9 +384,109 @@
   });
   kbin.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); tap(40); } });
 
-  // Closing the tab while using the Mac asks first; saving the settings doesn't
-  document.addEventListener("submit", function () { leaving = true; });
-  addEventListener("beforeunload", function (e) { if (using && !leaving) { e.preventDefault(); e.returnValue = ""; } });
+  // ------------------------------------------------------------ System Stats
+  // Its numbers, fresh every 2 s while it's open and in view
+  var about = $("aboutd"), aboutTimer = 0, statsBusy = false;
+  function size(n) {
+    var u = ["bytes", "KB", "MB", "GB", "TB"], i = 0;
+    while (n >= 1024 && i < 4) { n /= 1024; i++; }
+    return (i && n < 100 ? n.toFixed(1).replace(/\.0$/, "") : Math.round(n)) + " " + u[i];
+  }
+  function plural(n, w) { return n + " " + w + (n === 1 ? "" : "s"); }
+  function upFor(sec) {
+    var m = Math.floor(sec / 60), h = Math.floor(m / 60), d = Math.floor(h / 24);
+    if (d) return plural(d, "day") + (h % 24 ? ", " + plural(h % 24, "hour") : "");
+    if (h) return plural(h, "hour") + (m % 60 ? ", " + plural(m % 60, "minute") : "");
+    return m ? plural(m, "minute") : "less than a minute";
+  }
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text) e.textContent = text;
+    return e;
+  }
+  function fill(id, parts) {	// text, then the dimmer parts after a dot
+    var e = $(id);
+    e.textContent = "";
+    e.appendChild(document.createTextNode(parts[0]));
+    if (parts[1]) e.appendChild(el("span", "muted", "\u00b7 " + parts[1]));
+  }
+  // A meter's text and how full its bar is: "<b>28.8 GB</b> free of 29.7 GB",
+  // "<b>9.6 MB</b> used of 24 MB", "<b>18%</b>"; with no bar, only the words
+  function meter(id, bold, rest, full) {
+    var e = $(id), bar = $(id + "-bar");
+    e.textContent = "";
+    if (bold) e.appendChild(el("b", "", bold));
+    e.appendChild(document.createTextNode(rest));
+    bar.parentNode.hidden = full == null;
+    bar.style.width = full == null ? "0" : Math.min(Math.max(full, 0), 100).toFixed(1) + "%";
+  }
+  function used(id, pair) {	// [free, all]
+    meter(id, size(pair[1] - pair[0]), " used of " + size(pair[1]), pair[1] ? (pair[1] - pair[0]) / pair[1] * 100 : 0);
+  }
+  var MAC_MEM = { starting: "Starting up", old: "Needs a newer Maclock Status", none: "Needs Maclock Status" };
+  var SIGNAL = ["", "Weak", "Fair", "Good", "Excellent"];
+  function aboutFill() {
+    if (statsBusy || document.hidden) return Promise.resolve();	// one question at a time
+    statsBusy = true;
+    return fetch("/about.json", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (j) {
+      // Mac OS: the 68k and its memory, inside the emulator
+      var mac = j.mac;
+      $("a-cpu").textContent = mac.cpu ? "\u00b7 680" + mac.cpu + "0" : "";
+      if (mac.cpu) meter("a-mbusy", mac.busy + "%", "", mac.busy);
+      else meter("a-mbusy", "", "Starting up");
+      if (typeof mac.mem === "string") meter("a-mmem", "", MAC_MEM[mac.mem] || "");
+      else used("a-mmem", mac.mem);
+      // The ESP32: the other core, its own memory, the card
+      meter("a-ebusy", j.esp.busy + "%", "", j.esp.busy);
+      used("a-emem", j.esp.mem);
+      meter("a-sd", size(j.sd[0]), " free of " + size(j.sd[1]), j.sd[1] ? (j.sd[1] - j.sd[0]) / j.sd[1] * 100 : 0);
+      $("a-up").textContent = upFor(j.up);
+      var w = j.wifi, e = $("a-wifi");
+      if (w) {
+        fill("a-wifi", [w.ssid, w.ip]);
+        var bars = w.rssi >= -55 ? 4 : w.rssi >= -65 ? 3 : w.rssi >= -75 ? 2 : 1, sig = el("span", "signal");
+        sig.title = SIGNAL[bars] + " signal (" + w.rssi + " dBm)";
+        sig.setAttribute("role", "img");
+        sig.setAttribute("aria-label", SIGNAL[bars] + " signal");
+        for (var b = 1; b <= 4; b++) sig.appendChild(el("i", b > bars ? "off" : "")).style.height = (2 + 2 * b) + "px";
+        e.insertBefore(sig, e.firstChild);
+      } else fill("a-wifi", ["Not connected"]);
+      $("a-ver").textContent = "Version " + j.version + " \u00b7 Wi-Fi radio " + j.radio;
+    }).catch(function () {}).then(function () { statsBusy = false; });
+  }
+  $("about").addEventListener("click", function () {
+    // Opens with its numbers in, unless the Mini is slow to give them
+    var closed = false;	// closed before the slow answer came: leave it closed
+    about.addEventListener("close", function () { closed = true; }, { once: true });
+    var open = function () { if (!about.open && !closed) about.showModal(); };
+    var slow = setTimeout(open, 400);
+    aboutFill().then(function () { clearTimeout(slow); open(); });
+    clearInterval(aboutTimer);
+    aboutTimer = setInterval(aboutFill, 2000);
+  });
+  $("aok").addEventListener("click", function () { about.close(); });
+  // A click outside the window closes it too, but not one that began inside
+  // (selecting text and letting go outside)
+  var downOut = false;
+  function outside(e) {
+    var r = about.getBoundingClientRect();
+    return e.target === about && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
+  }
+  about.addEventListener("pointerdown", function (e) { downOut = outside(e); });
+  about.addEventListener("click", function (e) { if (downOut && outside(e)) about.close(); downOut = false; });
+  about.addEventListener("close", function () {
+    clearInterval(aboutTimer);
+    if (using && !touch) cv.focus();	// back to the Mac, with its keys
+  });
+
+  // Command-W meant for the Mac closes the tab instead (browsers keep it for
+  // themselves; elsewhere it's Control-W), so leaving with that key down while
+  // typing to the Mac asks first. Nothing else does: the Mac keeps running on
+  // the Mini either way
+  addEventListener("beforeunload", function (e) {
+    if ((commandDown || (!macHost && mods[224])) && ours()) { e.preventDefault(); e.returnValue = ""; }
+  });
 
   show(WATCH);
   connect();

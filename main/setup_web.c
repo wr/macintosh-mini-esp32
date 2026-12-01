@@ -2,11 +2,11 @@
  * setup_web.c - the setup pages a phone or computer opens, and the
  * hotspot's name server
  *
- * The pages look like the Pi build's (macintosh-mini, maclock-build/
- * mac_setup_web.py): one classic-Mac window on a dotted desktop. Which page
- * "/" shows follows what the Mini still needs: Wi-Fi (on the hotspot), the
- * card, the ROM, then settings. Once the Mac is running, "/" is the settings
- * page, on the home network at the Mini's address or macintosh-mini.local.
+ * Each page is one Platinum window (web_style.css). Which page "/" shows
+ * follows what the Mini still needs: Wi-Fi (on the hotspot), the card, a
+ * disk, the ROM, then settings. Once the Mac is running, "/" is its screen
+ * beside the settings, on the home network at the Mini's address or its
+ * name (macintosh-mini unless the owner changed it) .local.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -16,6 +16,9 @@
 #include "disks.h"
 #include "disks_web.h"
 #include "downloads.h"
+#include "mac_busy.h"
+#include "mac_link.h"
+#include "mac_pause.h"
 #include "net.h"
 #include "settings.h"
 #include "tz_zones.h"
@@ -27,11 +30,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_psram.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -84,37 +89,19 @@ static void put_esc(page_t *b, const char *s)
 	}
 }
 
-static const char STYLE[] =
-	":root{color-scheme:light}*{box-sizing:border-box}"
-	"html{background:#a8a8a8;background-image:radial-gradient(#8c8c8c 1px,transparent 1px);background-size:4px 4px}"
-	"body{margin:0;padding:16px;font:17px/1.4 \"Chicago\",\"ChicagoFLF\",-apple-system,system-ui,sans-serif;color:#000}"
-	".win{max-width:460px;margin:0 auto;background:#fff;border:2px solid #000;box-shadow:3px 3px 0 #000}"
-	".bar{position:relative;height:26px;border-bottom:2px solid #000;"
-	"background:repeating-linear-gradient(#000 0 1px,#fff 1px 3px);background-clip:content-box;padding:4px 4px}"
-	".bar h1{position:absolute;left:50%;top:1px;transform:translateX(-50%);margin:0;padding:0 10px;"
-	"background:#fff;font-size:16px;line-height:22px;white-space:nowrap}"
-	".body{padding:18px}p{margin:0 0 14px}label{display:block;margin:14px 0 6px;font-weight:600}"
-	"input,select{width:100%;font:inherit;padding:10px;border:2px solid #000;border-radius:0;background:#fff;color:#000;min-height:46px}"
-	"button{display:block;width:100%;margin-top:22px;font:inherit;font-weight:600;min-height:50px;background:#fff;color:#000;"
-	"-webkit-appearance:none;appearance:none;border:2px solid #000;border-radius:12px;box-shadow:0 0 0 3px #fff,0 0 0 5px #000}"
-	"button:active{background:#000;color:#fff}"
-	".err{border:2px solid #000;padding:10px;margin-bottom:14px;background:#fff6c8}"
-	".small{font-size:14px;color:#333}a{color:#000}.or{text-align:center;margin:18px 0 0}"
-	".row{display:flex;gap:10px;align-items:end}.row>div{flex:1;min-width:0}"
-	".row button{width:auto;margin:0;padding:0 14px;min-height:46px;border-radius:8px;box-shadow:none}"
-	".check{display:flex;gap:10px;align-items:center;margin-top:18px;font-weight:600}"
-	".check input{width:24px;min-height:24px;height:24px;margin:0;accent-color:#000}"
-	"input[type=range]{padding:0;border:0;accent-color:#000}"
-	".range{display:flex;gap:10px;align-items:center;font-size:14px}.range input{flex:1;min-width:0}"
-	".choice{text-align:left;padding:12px 16px;font-weight:400}.choice b{display:block}"
-	".choice span{font-size:14px;color:#333}.choice:active span{color:#fff}"
-	".linkbtn{display:inline;width:auto;margin:0;padding:0;min-height:0;border:0;border-radius:0;box-shadow:none;"
-	"background:none;font:inherit;text-decoration:underline;color:#000}.linkbtn:active{background:none;color:#000}"
-	".prog{border:2px solid #000;height:22px;padding:2px;margin:6px 0 14px}"
-	".up{margin-top:14px}.hint{font-size:13px;color:#555;margin:8px 0 0}"
-	".addrow{display:flex;gap:8px;margin-top:10px}.addrow input{min-height:42px;padding:8px 10px;flex:1;min-width:0}"
-	".addrow button{width:auto;margin:0;min-height:42px;padding:0 14px;border-radius:8px;box-shadow:none}"
-	".prog i{display:block;height:100%;background:repeating-linear-gradient(90deg,#000 0 6px,#555 6px 8px)}";
+/* s as a JSON string, quotes included */
+static void put_json(page_t *b, const char *s)
+{
+	put(b, "\"");
+	for (; *s; s++) {
+		if (*s == '"' || *s == '\\') put(b, "\\%c", *s);
+		else if ((unsigned char)*s < 0x20) put(b, "\\u%04x", *s);
+		else put(b, "%c", *s);
+	}
+	put(b, "\"");
+}
+
+extern const char STYLE[] asm("_binary_web_style_css_start");	/* every page's look */
 
 static void page_alloc(page_t *b)
 {
@@ -131,7 +118,7 @@ static void page_start(page_t *b, const char *title, const char *head_extra)
 	page_alloc(b);
 	put(b, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
 	       "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-	       "<meta name=\"color-scheme\" content=\"light\">%s<title>", head_extra ? head_extra : "");
+	       "<meta name=\"color-scheme\" content=\"light\"><link rel=\"icon\" type=\"image/png\" href=\"/favicon.png\">%s<title>", head_extra ? head_extra : "");
 	put_esc(b, title);
 	put(b, "</title><style>%s</style></head><body><div class=\"win\"><div class=\"bar\"><h1>", STYLE);
 	put_esc(b, title);
@@ -159,6 +146,21 @@ static void put_error(page_t *b, const char *msg)
 	put(b, "<div class=\"err\">");
 	put_esc(b, msg);
 	put(b, "</div>");
+}
+
+/* A toast at the top of the page (web_style.css): a note goes by itself, a
+ * problem stays until it's closed */
+static void put_toast(page_t *b, const char *note, const char *problem)
+{
+	if (problem && problem[0]) {
+		put(b, "<div class=\"toast bad\" role=\"alert\"><span>");
+		put_esc(b, problem);
+		put(b, "</span><button class=\"x\" type=\"button\" aria-label=\"Close\">&times;</button></div>");
+	} else if (note && note[0]) {
+		put(b, "<div class=\"toast ok\" role=\"status\"><span>");
+		put_esc(b, note);
+		put(b, "</span></div>");
+	}
 }
 
 /* ---------------------------------------------------------------- forms */
@@ -251,7 +253,7 @@ static esp_err_t wifi_page(httpd_req_t *req, const char *error)
 	        "<label for=\"o\">Network name</label>"
 	        "<input id=\"o\" name=\"other\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\"></div>"
 	        "<label for=\"p\">Wi-Fi password</label><input id=\"p\" name=\"password\" type=\"password\" autocomplete=\"off\">"
-	        "<input type=\"hidden\" name=\"tz\" id=\"tz\"><button type=\"submit\">Connect</button></form>"
+	        "<input type=\"hidden\" name=\"tz\" id=\"tz\"><div class=\"acts\"><button class=\"dflt\" type=\"submit\">Connect</button></div></form>"
 	        "<script>try{document.getElementById(\"tz\").value=Intl.DateTimeFormat().resolvedOptions().timeZone||\"\"}catch(e){}"
 	        "var n=document.getElementById(\"n\"),b=document.getElementById(\"otherbox\");"
 	        "function other(){b.hidden=n.value!==\"\";if(!b.hidden)document.getElementById(\"o\").focus()}"
@@ -279,8 +281,8 @@ static esp_err_t erase_page(httpd_req_t *req, const char *error)
 	put(&b, "<div class=\"err\">The card in your Mini can't be used as it is.</div>"
 	        "<p>To use it, the Mini erases it and sets it up for Mac OS 8.1. Everything on it now will be lost.</p>"
 	        "<p class=\"small\">Card: %llu GB, set up as %s.</p>"
-	        "<form method=\"post\" action=\"/erase\"><button type=\"submit\">Erase the card</button></form>"
-	        "<p class=\"or\"><a href=\"/other-card\">Use a different card</a></p>",
+	        "<form method=\"post\" action=\"/erase\"><div class=\"acts\"><a href=\"/other-card\">Use a different card</a>"
+	        "<button class=\"dflt\" type=\"submit\">Erase the card</button></div></form>",
 	    (unsigned long long)((board_card_size_mb() + 512) / 1024), board_card_format_name());
 	return page_send(req, &b);
 }
@@ -302,10 +304,10 @@ static esp_err_t rom_page(httpd_req_t *req, const char *error)
 	put_error(&b, error);
 	put(&b, "<p class=\"small\">" GUIDE "</p>"
 	        "<label for=\"f\">Upload the ROM (or the .zip you downloaded)</label><input id=\"f\" type=\"file\">"
-	        "<button id=\"up\" type=\"button\">Use this file</button><p class=\"or\">or</p>"
+	        "<div class=\"acts\"><button id=\"up\" type=\"button\">Use this file</button></div><p class=\"or\" style=\"margin:12px 0\">or</p>"
 	        "<form method=\"post\" action=\"/rom-url\"><label for=\"u\">Paste its download link</label>"
 	        "<input id=\"u\" name=\"url\" type=\"url\" inputmode=\"url\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\" placeholder=\"https://…\">"
-	        "<button type=\"submit\">Download it</button></form>"
+	        "<div class=\"acts\"><button type=\"submit\">Download it</button></div></form>"
 	        "<script>document.getElementById(\"up\").onclick=async function(){"
 	        "var f=document.getElementById(\"f\").files[0];if(!f)return;"
 	        "this.disabled=true;this.textContent=\"Checking…\";"
@@ -322,12 +324,12 @@ static esp_err_t disk_choice_page(httpd_req_t *req)
 	page_t b;
 	page_start(&b, "Choose a disk", NULL);
 	put(&b, "<p>Your Mac needs a startup disk: a disk image with its system software on it.</p>"
-	        "<form method=\"post\" action=\"/disk-choice\">"
-	        "<button class=\"choice\" name=\"choice\" value=\"ours\" type=\"submit\"><b>Use Mac OS 8.1</b>"
-	        "<span>Recommended. Our disk, set up for the Mini. It downloads by itself while you add a ROM.</span></button>"
-	        "<button class=\"choice\" name=\"choice\" value=\"own\" type=\"submit\"><b>Use my own disk</b>"
-	        "<span>A Mac disk image from your phone or computer, or a download link.</span></button></form>"
-	        "<p class=\"small\" style=\"margin-top:22px\">You can add more disks, or switch, later on the Mini's web page.</p>");
+	        "<form method=\"post\" action=\"/disk-choice\"><div class=\"well\">"
+	        "<button class=\"opt\" name=\"choice\" value=\"ours\" type=\"submit\"><span class=\"t\"><b>Mac OS 8.1<span class=\"tag\">Recommended</span></b>"
+	        "<span class=\"d\">Our disk, set up for the Mini. It downloads by itself while you add a ROM.</span></span></button>"
+	        "<button class=\"opt\" name=\"choice\" value=\"own\" type=\"submit\"><span class=\"t\"><b>My own disk</b>"
+	        "<span class=\"d\">A Mac disk image from your phone or computer, or a download link.</span></span></button></div></form>"
+	        "<p class=\"small\" style=\"margin:12px 0 0\">You can add more disks, or switch, later on the Mini's web page.</p>");
 	return page_send(req, &b);
 }
 
@@ -340,7 +342,7 @@ static esp_err_t own_disk_page(httpd_req_t *req)
 	else if (disk_job.state == JOB_DONE && (disk_job.kind == JOB_UPLOAD || disk_job.kind == JOB_LINK))
 		put_error(&b, "That disk can't start up the Mac: it has no System Folder. Add one that can, or use Mac OS 8.1.");
 	put(&b, "<p>Your Mac starts up from the disk you add here.</p><div id=\"add\"></div>"
-	        "<form method=\"post\" action=\"/disk-choice\"><p class=\"small\" style=\"margin-top:22px\">"
+	        "<form method=\"post\" action=\"/disk-choice\"><p class=\"small\" style=\"margin:16px 0 0\">"
 	        "<button class=\"linkbtn\" name=\"choice\" value=\"ours\" type=\"submit\">Use Mac OS 8.1 instead</button></p></form>"
 	        "<script>%s\nMiniDisks.setupAdd(document.getElementById(\"add\"));</script>",
 	    web_disks_js);
@@ -356,13 +358,13 @@ static void time_text(char *out, size_t size, int minutes)
 
 /* A menu of dimming times like the control panel's: sunset (or sunrise) first,
  * then every half hour from start, and the chosen time if it's between them */
-static void put_dim_menu(page_t *b, const char *id, const char *name, int value, int sun, const char *sun_name, int start,
-                         bool sun_known)
+static void put_dim_menu(page_t *b, const char *id, const char *name, const char *label, int value, int sun,
+                         const char *sun_name, int start, bool sun_known)
 {
 	char t[12];
-	put(b, "<select id=\"%s\" name=\"%s\"><option value=\"%s\"%s%s>%s</option><option disabled>&#8212;&#8212;</option>",
-	    id, name, sun == DIM_SUNSET ? "sunset" : "sunrise", value == sun ? " selected" : "", sun_known ? "" : " disabled",
-	    sun_name);
+	put(b, "<select id=\"%s\" name=\"%s\"%s%s%s><option value=\"%s\"%s%s>%s</option><option disabled>&#8212;&#8212;</option>",
+	    id, name, label ? " aria-label=\"" : "", label ? label : "", label ? "\"" : "", sun == DIM_SUNSET ? "sunset" : "sunrise",
+	    value == sun ? " selected" : "", sun_known ? "" : " disabled", sun_name);
 	for (int i = 0; i < 48; i++) {
 		int m = (start + i * 30) % (24 * 60);
 		time_text(t, sizeof(t), m);
@@ -375,65 +377,92 @@ static void put_dim_menu(page_t *b, const char *id, const char *name, int value,
 	put(b, "</select>");
 }
 
-/* The settings form, in a window's body */
-static void put_settings(page_t *b, bool starting, const char *note)
+/* The line under the dimming: tonight's times, and the dial */
+static void dim_note(char *out, size_t size, const settings_t *s)
+{
+	int sunset, sunrise;
+	out[0] = 0;
+	if ((s->dim_from == DIM_SUNSET || s->dim_until == DIM_SUNRISE) && settings_sun_times(s->tz_name, &sunset, &sunrise)) {
+		char from[12], until[12];
+		time_text(from, sizeof(from), s->dim_from == DIM_SUNSET ? sunset : s->dim_from);
+		time_text(until, sizeof(until), s->dim_until == DIM_SUNRISE ? sunrise : s->dim_until);
+		snprintf(out, size, "Tonight %s to %s. ", from, until);
+	}
+	strlcat(out, "Turn the dial to override the schedule.", size);
+}
+
+extern const char web_settings_js[] asm("_binary_web_settings_js_start");
+
+#define PLAY_ICON "<svg width=\"7\" height=\"8\" viewBox=\"0 0 7 8\" aria-hidden=\"true\"><path d=\"M0 0l7 4-7 4z\" fill=\"currentColor\"/></svg>"
+
+#define NAME_ERROR "The name didn't change. Use up to 32 letters, numbers and hyphens, with no hyphen at either end. " \
+                   "The other settings were saved."
+
+/* The settings form, in a window's body: two group boxes of rows, as in a
+ * control panel, the second titled by its checkbox. Starting: during setup,
+ * where saving goes on to the next page; otherwise it saves in place
+ * (web_settings.js). version: the Mini's version beside Save (the Mac's page
+ * has it in System Stats instead). How the last save went is a toast;
+ * bad_name is a name that wasn't taken, shown again to be put right. */
+static void put_settings(page_t *b, bool starting, bool version, const char *note, const char *bad_name)
 {
 	settings_t s;
 	settings_load(&s);
-	if (note) put(b, "<p><b>%s</b></p>", note);
-	put(b, "<form method=\"post\" action=\"/settings\"><label for=\"c\">Startup chime</label><div class=\"row\"><div>"
-	        "<select id=\"c\" name=\"chime\">");
+	put_toast(b, note, bad_name ? NAME_ERROR : NULL);
+	put(b, "<p id=\"said\" class=\"vh\" role=\"status\"></p>"	/* what web_settings.js's notes say, read out */
+	       "<form id=\"sform\" method=\"post\" action=\"/settings\"%s><div class=\"grp\">"
+	       "<div class=\"r\"><label for=\"h\">Name</label><span class=\"v\"><input id=\"h\" name=\"hostname\" type=\"text\"%s value=\"",
+	    starting ? "" : " data-live", bad_name ? " class=\"bad\" aria-invalid=\"true\"" : "");
+	put_esc(b, bad_name ? bad_name : s.hostname);
+	put(b, "\" maxlength=\"%d\" autocapitalize=\"off\" autocorrect=\"off\" autocomplete=\"off\" spellcheck=\"false\">"
+	       "<span class=\"sfx\">.local</span></span></div>"
+	       "<div class=\"r\"><label for=\"c\">Startup chime</label><span class=\"v\"><select id=\"c\" name=\"chime\">",
+	    SETTINGS_NAME_MAX);
 	for (int i = 0; settings_chimes[i].name; i++) {
-		put(b, "<option value=\"%s\"%s>%s%s%s%s</option>", settings_chimes[i].file,
-		    strcmp(s.chime, settings_chimes[i].file) == 0 ? " selected" : "", settings_chimes[i].name,
-		    settings_chimes[i].year[0] ? " (" : "", settings_chimes[i].year, settings_chimes[i].year[0] ? ")" : "");
+		put(b, "<option value=\"%s\"%s>%s</option>", settings_chimes[i].file,
+		    strcmp(s.chime, settings_chimes[i].file) == 0 ? " selected" : "", settings_chimes[i].name);
 	}
-	put(b, "<option value=\"\"%s>None</option></select></div><button id=\"play\" type=\"button\">&#9654; Play</button></div>",
+	put(b, "<option value=\"\"%s>None</option></select><button id=\"play\" class=\"icon\" type=\"button\" aria-label=\"Play\">"
+	       PLAY_ICON "</button></span></div>",
 	    s.chime[0] ? "" : " selected");
 
-	put(b, "<label for=\"z\">Time zone</label><select id=\"z\" name=\"tz\">");
+	put(b, "<div class=\"r\"><label for=\"z\">Time zone</label><span class=\"v\"><select id=\"z\" name=\"tz\">");
 	for (size_t i = 0; i < sizeof(tz_zones) / sizeof(tz_zones[0]); i++) {
 		put(b, "<option%s>%s</option>", strcmp(s.tz_name, tz_zones[i][0]) == 0 ? " selected" : "", tz_zones[i][0]);
 	}
-	put(b, "</select>");
+	put(b, "</select></span></div></div>");
 
 	bool place = settings_tz_has_place(s.tz_name);
-	put(b, "<label class=\"check\"><input id=\"d\" name=\"dim_on\" type=\"checkbox\" value=\"1\"%s>Dim at night</label>"
-	        "<div class=\"row\"><div><label for=\"f1\">From</label>", s.dim_on ? " checked" : "");
-	put_dim_menu(b, "f1", "dim_from", s.dim_from, DIM_SUNSET, "Sunset", 12 * 60, place);
-	put(b, "</div><div><label for=\"f2\">Until</label>");
-	put_dim_menu(b, "f2", "dim_until", s.dim_until, DIM_SUNRISE, "Sunrise", 0, place);
-	put(b, "</div></div><label for=\"l\">How dim</label>"
-	        "<div class=\"range\"><span>Off</span><input id=\"l\" name=\"dim_level\" type=\"range\" min=\"0\" max=\"100\" value=\"%d\"></div>",
-	    s.dim_level);
-	int sunset, sunrise;
-	if ((s.dim_from == DIM_SUNSET || s.dim_until == DIM_SUNRISE) && settings_sun_times(s.tz_name, &sunset, &sunrise)) {
-		char from[12], until[12];
-		time_text(from, sizeof(from), s.dim_from == DIM_SUNSET ? sunset : s.dim_from);
-		time_text(until, sizeof(until), s.dim_until == DIM_SUNRISE ? sunrise : s.dim_until);
-		put(b, "<p class=\"small\" style=\"margin:12px 0 0\">Tonight %s to %s.</p>", from, until);
-	}
-	put(b, "<p class=\"small\" style=\"margin:12px 0 0\">Turn the dial to override the schedule.</p>"
-	        "<button type=\"submit\">%s</button></form>"
-	        "<p class=\"small\" style=\"margin:22px 0 0\">Software version %s. %s</p>"
-	        "<script>"
-	        /* Without a saved zone, start from the phone's own */
-	        "%s"
-	        "document.getElementById(\"play\").onclick=async function(){var c=document.getElementById(\"c\").value;"
-	        "if(!c)return;this.disabled=true;this.textContent=\"Playing…\";"
-	        "try{await fetch(\"/play\",{method:\"POST\",body:\"chime=\"+encodeURIComponent(c)})}catch(e){}"
-	        "this.disabled=false;this.innerHTML=\"&#9654; Play\"}</script>",
-	    starting ? "Start my Mac" : "Save", update_version(), update_status,
+	put(b, "<fieldset class=\"grp\"><legend><label class=\"check\"><input id=\"d\" name=\"dim_on\" type=\"checkbox\" value=\"1\"%s>"
+	       "Dim at night</label></legend><div class=\"r\"><label for=\"f1\">From</label><span class=\"v\">",
+	    s.dim_on ? " checked" : "");
+	put_dim_menu(b, "f1", "dim_from", NULL, s.dim_from, DIM_SUNSET, "Sunset", 12 * 60, place);
+	put(b, "<span class=\"muted\">to</span>");
+	put_dim_menu(b, "f2", "dim_until", "Until", s.dim_until, DIM_SUNRISE, "Sunrise", 0, place);
+	put(b, "</span></div><div class=\"r\"><label for=\"l\">How dim</label><span class=\"v\"><span class=\"muted\">Off</span>"
+	       "<input id=\"l\" name=\"dim_level\" type=\"range\" min=\"0\" max=\"100\" value=\"%d\" style=\"--f:%d.%02d\"></span></div>"
+	       "<p class=\"gnote\" id=\"gnote\">",
+	    s.dim_level, s.dim_level / 100, s.dim_level % 100);
+	char note_text[120];
+	dim_note(note_text, sizeof(note_text), &s);
+	put(b, "%s</p></fieldset><div class=\"foot\">", note_text);
+	if (version) put(b, "<span class=\"muted\">Version %s</span>", update_version());
+	put(b, "<button class=\"dflt\" type=\"submit\">%s</button></div>", starting ? "Start my Mac" : "Save");
+	if (update_status[0]) put(b, "<p class=\"small\" style=\"margin:10px 0 0\">%s</p>", update_status);
+	put(b, "</form><script>"
+	       /* Without a saved zone, start from the phone's own */
+	       "%s%s</script>",
 	    s.tz_name[0] ? "" : "try{var z=Intl.DateTimeFormat().resolvedOptions().timeZone,e=document.getElementById(\"z\");"
-	                        "for(var i=0;i<e.options.length;i++)if(e.options[i].text===z)e.selectedIndex=i}catch(e){}");
+	                        "for(var i=0;i<e.options.length;i++)if(e.options[i].text===z)e.selectedIndex=i}catch(e){}",
+	    web_settings_js);
 }
 
 
-static esp_err_t settings_page(httpd_req_t *req, bool starting, const char *note)
+static esp_err_t settings_page(httpd_req_t *req, bool starting, const char *note, const char *bad_name)
 {
 	page_t b;
 	page_start(&b, "Settings", NULL);
-	put_settings(&b, starting, note);
+	put_settings(&b, starting, true, note, bad_name);
 	return page_send(req, &b);
 }
 
@@ -441,28 +470,53 @@ static esp_err_t settings_page(httpd_req_t *req, bool starting, const char *note
 extern const char web_screen_js[] asm("_binary_web_screen_js_start");
 extern const char web_screen_css[] asm("_binary_web_screen_css_start");
 
-static esp_err_t mac_page(httpd_req_t *req, const char *note)
+/* A 16 x 16 line icon in the text's colour; each button adds its strokes and </svg> */
+#define ICON "<svg viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" " \
+	"stroke-linejoin=\"round\" aria-hidden=\"true\">"
+
+static esp_err_t mac_page(httpd_req_t *req, const char *note, const char *bad_name)
 {
 	page_t b;
 	page_alloc(&b);
 	put(&b, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
 	        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-	        "<meta name=\"color-scheme\" content=\"light\"><title>Macintosh Mini</title><style>%s%s</style></head><body>"
+	        "<meta name=\"color-scheme\" content=\"light\"><link rel=\"icon\" type=\"image/png\" href=\"/favicon.png\"><title>Macintosh Mini</title><style>%s%s</style></head><body>"
 	        "<div id=\"desk\"><div id=\"mac\"><div class=\"bezel\">"
 	        "<div id=\"shot\"><canvas id=\"scr\" width=\"640\" height=\"480\" tabindex=\"0\" aria-label=\"The Mac's screen\"></canvas>"
-	        "<div id=\"pill\"></div></div><div class=\"chin\"><span>Macintosh Mini</span><i></i></div></div>"
-	        "<div class=\"tools\"><button id=\"restart\" type=\"button\">Restart</button>"
-	        "<button id=\"cmd\" type=\"button\">&#8984; Command</button><button id=\"fs\" type=\"button\">Full screen</button>"
-	        "<button id=\"kb\" type=\"button\">Keyboard</button></div></div>"
+	        "<div id=\"pill\"></div></div><div class=\"chin\"><i id=\"led\"></i></div></div>"
+	        /* The buttons under the screen, each with a line icon drawn for this page */
+	        "<div class=\"tools\"><button id=\"restart\" type=\"button\">" ICON "<path d=\"M13.2 8.6A5.3 5.3 0 1 1 11.6 4\"/><path d=\"M12.2 1.6v2.9H9.3\"/></svg>"
+	        "<span>Restart</span></button><button id=\"cmd\" type=\"button\">" ICON
+	        "<path d=\"M6 6V4.3A1.8 1.8 0 1 0 4.3 6H11.7A1.8 1.8 0 1 0 10 4.3V11.7A1.8 1.8 0 1 0 11.7 10H4.3A1.8 1.8 0 1 0 6 11.7Z\"/></svg>"
+	        "<span>Command</span></button><button id=\"fs\" type=\"button\">" ICON "<path d=\"M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10\"/></svg>"
+	        "<span>Full Screen</span></button><button id=\"kb\" type=\"button\">" ICON
+	        "<rect x=\"1.5\" y=\"4\" width=\"13\" height=\"8.5\" rx=\"1.5\"/><path d=\"M4.5 7h.01M7 7h.01M9.5 7h.01M12 7h.01M5 9.8h6\"/></svg>"
+	        "<span>Keyboard</span></button><button id=\"about\" type=\"button\">" ICON "<path d=\"M3 13.5V9M8 13.5V3M13 13.5V6.5\"/></svg>"
+	        "<span>System Stats</span></button></div></div>"
 	        "<div id=\"right\"><div class=\"win\" id=\"set\"><div class=\"bar\"><h1>Settings</h1></div><div class=\"body\">",
 	    STYLE, web_screen_css);
-	put_settings(&b, false, note);
+	put_settings(&b, false, false, note, bad_name);
 	put(&b, "</div></div><div class=\"win\" id=\"disks\"><div class=\"bar\"><h1>Disks</h1></div>"
 	        "<div class=\"body\" id=\"dbody\"></div></div></div></div>"
 	        "<input id=\"kbin\" autocapitalize=\"off\" autocorrect=\"off\" autocomplete=\"off\" spellcheck=\"false\" aria-hidden=\"true\">"
 	        "<textarea id=\"clipin\" aria-hidden=\"true\" tabindex=\"-1\"></textarea>"
 	        "<dialog id=\"ask\"><p>Restart your Mac? Anything not saved will be lost.</p>"
-	        "<div class=\"acts\"><button id=\"no\" type=\"button\">Cancel</button><button id=\"yes\" type=\"button\">Restart</button></div></dialog>"
+	        "<div class=\"acts\"><button id=\"no\" type=\"button\">Cancel</button><button id=\"yes\" class=\"dflt\" type=\"button\" autofocus>Restart</button></div></dialog>"
+	        /* System Stats: web_screen.js fills it from /about.json while it's open. Two
+	         * boxes: Mac OS, inside the emulator, and the ESP32 that runs it */
+	        "<dialog id=\"aboutd\" class=\"about\" aria-labelledby=\"abt\"><div class=\"bar\"><h1 id=\"abt\">System Stats</h1></div><div class=\"body\">"
+	        "<fieldset class=\"grp\"><legend>Mac OS</legend>"
+	        "<div class=\"meter\"><div class=\"t\"><span>Processor <span class=\"muted\" id=\"a-cpu\"></span></span><span id=\"a-mbusy\"></span></div>"
+	        "<div class=\"mbar\"><i id=\"a-mbusy-bar\"></i></div></div>"
+	        "<div class=\"meter\"><div class=\"t\"><span>Memory</span><span id=\"a-mmem\"></span></div><div class=\"mbar\"><i id=\"a-mmem-bar\"></i></div></div>"
+	        "</fieldset><fieldset class=\"grp\"><legend>ESP32</legend>"
+	        "<div class=\"meter\"><div class=\"t\"><span>Processor</span><span id=\"a-ebusy\"></span></div><div class=\"mbar\"><i id=\"a-ebusy-bar\"></i></div></div>"
+	        "<div class=\"meter\"><div class=\"t\"><span>Memory</span><span id=\"a-emem\"></span></div><div class=\"mbar\"><i id=\"a-emem-bar\"></i></div></div>"
+	        "<div class=\"meter\"><div class=\"t\"><span>SD card</span><span id=\"a-sd\"></span></div><div class=\"mbar\"><i id=\"a-sd-bar\"></i></div></div>"
+	        "<div class=\"r\"><span>Uptime</span><span class=\"v\" id=\"a-up\"></span></div>"
+	        "<div class=\"r\"><span>Wi-Fi</span><span class=\"v\" id=\"a-wifi\"></span></div></fieldset>"
+	        "<div class=\"foot\"><span class=\"muted\" id=\"a-ver\"></span><button id=\"aok\" class=\"dflt\" type=\"button\" autofocus>OK</button></div>"
+	        "</div></dialog>"
 	        "<script>%s</script><script>%s\nMiniDisks.window(document.getElementById(\"dbody\"));</script></body></html>",
 	    web_screen_js, web_disks_js);
 	return send_page(req, &b);
@@ -485,7 +539,11 @@ static esp_err_t all_set_page(httpd_req_t *req)
 	} else {
 		put(&b, "<p>Your Mac is starting up: listen for the chime.</p>");
 	}
-	put(&b, "<p>To change these settings later, open this page on your home Wi-Fi:</p><p><b>macintosh-mini.local</b>");
+	settings_t s;
+	settings_load(&s);
+	put(&b, "<p>To change these settings later, open this page on your home Wi-Fi:</p><p><b>");
+	put_esc(&b, s.hostname);
+	put(&b, ".local</b>");
 	if (net_ip()) put(&b, "<br><span class=\"small\">or http://%s</span>", net_ip());
 	put(&b, "</p><p class=\"small\">To join a different Wi-Fi network, hold the Mini's left button for 10 seconds.</p>");
 	return page_send(req, &b);
@@ -517,10 +575,10 @@ static esp_err_t home(httpd_req_t *req)
 		return disk_choice_page(req);
 	if (setup_state.active && setup_own_disk_needed()) return own_disk_page(req);
 	if (setup_state.active && !setup_state.rom_ok) return rom_page(req, NULL);
-	if (setup_state.active && setup_state.settings_needed && !setup_state.settings_done) return settings_page(req, true, NULL);
+	if (setup_state.active && setup_state.settings_needed && !setup_state.settings_done) return settings_page(req, true, NULL, NULL);
 	if (setup_state.active) return all_set_page(req);
-	if (web_screen_ready()) return mac_page(req, NULL);
-	return settings_page(req, false, NULL);
+	if (web_screen_ready()) return mac_page(req, NULL, NULL);
+	return settings_page(req, false, NULL, NULL);
 }
 
 /* ---------------------------------------------------------------- handlers */
@@ -553,6 +611,9 @@ static esp_err_t on_get(httpd_req_t *req)
 		return other_card_page(req);
 	}
 	if (strcmp(req->uri, "/") != 0 && strncmp(req->uri, "/?", 2) != 0) return redirect(req, "/");
+	/* Saved under a new name: the page moved to it, and says so there */
+	if (strcmp(req->uri, "/?saved") == 0 && !setup_state.active && !setup_state.hotspot)
+		return web_screen_ready() ? mac_page(req, "Saved", NULL) : settings_page(req, false, "Saved", NULL);
 	return home(req);
 }
 
@@ -663,7 +724,14 @@ static esp_err_t on_settings(httpd_req_t *req)
 	if (!body) return redirect(req, "/");
 	settings_t s;
 	settings_load(&s);
-	char v[64];
+	char v[64], old[sizeof(s.hostname)], name[sizeof(s.hostname)], typed[sizeof(s.hostname)];
+	strlcpy(old, s.hostname, sizeof(old));
+	const char *bad_name = NULL;	/* the name as typed, when it can't be used */
+	if (form_get(body, "hostname", name, sizeof(name))) {
+		strlcpy(typed, name, sizeof(typed));
+		if (settings_hostname_clean(name)) strlcpy(s.hostname, name, sizeof(s.hostname));
+		else bad_name = typed;
+	}
 	form_get(body, "chime", s.chime, sizeof(s.chime));
 	if (form_get(body, "tz", v, sizeof(v)) && settings_tz_rule(v)) strlcpy(s.tz_name, v, sizeof(s.tz_name));
 	s.dim_on = form_get(body, "dim_on", v, sizeof(v));
@@ -680,12 +748,111 @@ static esp_err_t on_settings(httpd_req_t *req)
 	if (!known) s.chime[0] = 0;
 	if (s.chime[0] && !settings_fetch_chime(s.chime, why, sizeof(why))) ESP_LOGW(TAG, "chime: %s", why);
 	settings_save(&s);
-	if (setup_state.active) {
+	bool renamed = strcmp(old, s.hostname) != 0;
+	if (renamed) setup_web_name(s.hostname);
+	if (setup_state.active && !bad_name) {
 		setup_state.settings_done = true;
 		return all_set_page(req);
 	}
-	if (web_screen_ready()) return mac_page(req, "Saved.");
-	return settings_page(req, false, "Saved.");
+	if (setup_state.active) return settings_page(req, true, NULL, bad_name);
+	/* Opened by its old name: that name is gone, so go to the new one */
+	char host[80] = "", was[80];
+	httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host));
+	char *colon = strchr(host, ':');
+	if (colon) *colon = 0;
+	snprintf(was, sizeof(was), "%s.local", old);
+	char to[96] = "";
+	if (renamed && strcasecmp(host, was) == 0) {
+		vTaskDelay(pdMS_TO_TICKS(1500));	/* the new name is announced before the browser looks it up */
+		snprintf(to, sizeof(to), "http://%s.local/?saved", s.hostname);
+	}
+	/* Saved in place (web_settings.js): say how it went, and what changed on the page */
+	char accept[64] = "";
+	httpd_req_get_hdr_value_str(req, "Accept", accept, sizeof(accept));
+	if (strstr(accept, "application/json")) {
+		page_t b;
+		page_alloc(&b);
+		char note_text[120];
+		dim_note(note_text, sizeof(note_text), &s);
+		put(&b, "{\"hostname\":");
+		put_json(&b, s.hostname);
+		put(&b, ",\"note\":");
+		put_json(&b, note_text);
+		if (to[0]) {
+			put(&b, ",\"go\":");
+			put_json(&b, to);
+		}
+		if (bad_name) put(&b, ",\"error\":\"%s\"", NAME_ERROR);
+		put(&b, "}");
+		httpd_resp_set_type(req, "application/json");
+		httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+		esp_err_t err = httpd_resp_send(req, b.p, b.len);
+		free(b.p);
+		return err;
+	}
+	if (to[0]) return redirect(req, to);
+	const char *note = bad_name ? NULL : "Saved";
+	if (web_screen_ready()) return mac_page(req, note, bad_name);
+	return settings_page(req, false, note, bad_name);
+}
+
+/* System Stats, for web_screen.js: sizes in bytes as [free, all], the signal
+ * in dBm, busy in percent over the last few seconds.
+ * mac: the emulated Mac. cpu is the 680x0 (0 until it starts); mem is Mac OS's
+ *   memory as Maclock Status reports it, or why it can't be shown.
+ * esp: the ESP32's own share: core 0, which runs everything but the 68k, and
+ *   the memory left to it once the Mac's RAM is set aside (the memory chip and
+ *   the processor's own RAM together). */
+static esp_err_t on_about(httpd_req_t *req)
+{
+	static const char *const why[] = {[MAC_MEM_STARTING] = "starting", [MAC_MEM_OLD] = "old", [MAC_MEM_NONE] = "none"};
+	static char radio[24];
+	if (!radio[0] || strcmp(radio, "unknown") == 0) net_radio_version(radio, sizeof(radio));
+	int cpu;
+	uint32_t ram;
+	mac_about(&cpu, &ram);
+	uint64_t mac_all = 0, mac_free = 0;
+	int mac_mem = cpu ? mac_link_memory(&mac_all, &mac_free) : MAC_MEM_STARTING;
+	uint64_t own_all = (uint64_t)esp_psram_get_size() - ram + heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
+	uint64_t own_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) + heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+	page_t b;
+	page_alloc(&b);
+	put(&b, "{\"up\":%lld,\"mac\":{\"cpu\":%d,\"busy\":%d,\"mem\":", (long long)(esp_timer_get_time() / 1000000), cpu,
+	    mac_busy_percent());
+	if (mac_mem == MAC_MEM_OK) put(&b, "[%llu,%llu]}", (unsigned long long)mac_free, (unsigned long long)mac_all);
+	else put(&b, "\"%s\"}", why[mac_mem]);
+	put(&b, ",\"esp\":{\"busy\":%d,\"mem\":[%llu,%llu]},\"sd\":[%llu,%llu],\"version\":", board_busy_percent(),
+	    (unsigned long long)own_free, (unsigned long long)own_all,
+	    (unsigned long long)board_card_free_mb() << 20, (unsigned long long)board_card_size_mb() << 20);
+	put_json(&b, update_version());
+	put(&b, ",\"radio\":");
+	put_json(&b, radio);
+	char ssid[33];
+	int rssi;
+	if (net_signal(ssid, sizeof(ssid), &rssi)) {
+		put(&b, ",\"wifi\":{\"ssid\":");
+		put_json(&b, ssid);
+		put(&b, ",\"rssi\":%d,\"ip\":", rssi);
+		put_json(&b, net_ip() ? net_ip() : "");
+		put(&b, "}");
+	}
+	put(&b, "}");
+	httpd_resp_set_type(req, "application/json");
+	httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+	esp_err_t err = httpd_resp_send(req, b.p, b.len);
+	free(b.p);
+	return err;
+}
+
+/* The pages' icon (favicon.png, embedded): a compact Mac */
+extern const uint8_t favicon_png_start[] asm("_binary_favicon_png_start");
+extern const uint8_t favicon_png_end[] asm("_binary_favicon_png_end");
+
+static esp_err_t on_favicon(httpd_req_t *req)
+{
+	httpd_resp_set_type(req, "image/png");
+	httpd_resp_set_hdr(req, "Cache-Control", "max-age=86400");
+	return httpd_resp_send(req, (const char *)favicon_png_start, favicon_png_end - favicon_png_start);
 }
 
 static esp_err_t on_play(httpd_req_t *req)
@@ -701,6 +868,14 @@ static esp_err_t on_play(httpd_req_t *req)
 	}
 	httpd_resp_set_type(req, "text/plain");
 	return httpd_resp_sendstr(req, why[0] ? why : "ok");
+}
+
+/* The Mini's name changed: answer to it now, and tell the router at the next lease */
+void setup_web_name(const char *name)
+{
+	mdns_hostname_set(name);
+	net_set_hostname(name);
+	ESP_LOGI(TAG, "now %s.local", name);
 }
 
 /* Connections for browsers: each page's screen, and the connections browsers
@@ -743,12 +918,16 @@ void setup_web_start(void)
 		{.uri = "/rom-url", .method = HTTP_POST, .handler = on_rom_url},
 		{.uri = "/settings", .method = HTTP_POST, .handler = on_settings},
 		{.uri = "/play", .method = HTTP_POST, .handler = on_play},
+		{.uri = "/about.json", .method = HTTP_GET, .handler = on_about},
+		{.uri = "/favicon.png", .method = HTTP_GET, .handler = on_favicon},
 		{.uri = "/*", .method = HTTP_GET, .handler = on_get},
 	};
 	for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) httpd_register_uri_handler(server, &uris[i]);
 
 	if (mdns_init() == ESP_OK) {
-		mdns_hostname_set("macintosh-mini");
+		settings_t s;
+		settings_load(&s);
+		mdns_hostname_set(s.hostname);
 		mdns_instance_name_set("Macintosh Mini");
 		mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
 	}

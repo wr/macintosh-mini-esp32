@@ -11,6 +11,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -31,6 +32,7 @@ typedef struct {
 	int tz;	/* settings_tz_name(tz), or -1 when none is set */
 	bool tz_has_place;	/* so sunset and sunrise are known */
 	int sunset, sunrise;	/* tonight's and tomorrow's, minutes after midnight, or -1 */
+	char hostname[64];	/* the Mini's name on the network: hostname.local */
 } mac_link_state_t;
 
 void mac_link_start(void);
@@ -43,6 +45,7 @@ void mac_link_set_dim_times(int from, int until);	/* from may be DIM_SUNSET, unt
 void mac_link_set_dim_level(int level);
 void mac_link_set_tz(int tz);
 void mac_link_play_chime(int chime);	/* downloads it first if it isn't on the card */
+bool mac_link_set_name(const char *typed);	/* cleaned as the settings page does; false if it can't be used */
 
 /* Restart (the left button, the settings page) asks Mac OS first when Maclock
  * Status can restart it (flag 64 and 'Mr' in mac/MiniLink.h), so each
@@ -55,8 +58,17 @@ void mac_link_start_restarts(void (*restart_now)(void));
 void mac_link_restart(void);
 int mac_link_restart_mode(void);	/* what Restart does now: MAC_RESTART_... */
 
+/* Mac OS's memory, as Maclock Status reports it with each 'MS' (p1 and p2 in
+ * mac/MiniLink.h), for System Stats. MAC_MEM_OK fills in all of it and what's
+ * free, in bytes. Otherwise: MAC_MEM_STARTING in Mac OS's first minute,
+ * MAC_MEM_OLD when what asks for the status doesn't say (an older Maclock
+ * Status), MAC_MEM_NONE when nothing asks (no Maclock Status). */
+enum { MAC_MEM_OK, MAC_MEM_STARTING, MAC_MEM_OLD, MAC_MEM_NONE };
+int mac_link_memory(uint64_t *all, uint64_t *free);
+
 /* From the modem port (the 68k task) */
 void mac_link_heard_restarter(void);	/* an 'MS' from software that restarts Mac OS */
+void mac_link_heard_memory(unsigned all, unsigned free);	/* every 'MS': 64 KB units, 0 when not said */
 bool mac_link_restart_asked(void);	/* flag 64 */
 void mac_link_restarting(bool ok, int err, int where);	/* 'Mr': the Mac OS error when not ok */
 void mac_link_mac_reset(void);	/* the Mac is starting again */

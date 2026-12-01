@@ -1,8 +1,9 @@
 /*
  * MiniPanel.c - Maclock Setup, the Mini's control panel
  *
- * The Mini's settings in Mac OS: startup chime, time zone, brightness and night
- * dimming, the same settings as the phone's settings page. It's an application
+ * The Mini's settings in Mac OS: its name, startup chime, time zone, brightness
+ * and night dimming, laid out as the settings page lays them out: rows with the
+ * label on the left, then a box headed by its Dim at night checkbox. It's an application
  * control panel (file type APPC, like Mac OS 8's Appearance and Monitors &
  * Sound) for the Control Panels folder; Maclock Status's menu opens it.
  *
@@ -54,11 +55,16 @@ enum {
 	kThumbRight = 13,
 	kFromStart = 12 * 60,	/* the From menu starts at noon */
 	kGroupBoxProc = 160,	/* kControlGroupBoxTextTitleProc */
+	kGroupBoxCheckProc = 161,	/* kControlGroupBoxCheckBoxProc: titled by its checkbox */
 	kInactive = 255,
 
 	kWidth = 400,
-	kHeight = 394,
-	kLeft = 56,	/* controls and text, right of the icons */
+	kHeight = 314,
+	kLabel = 22,	/* the rows' labels */
+	kRight = 376,	/* the rows' controls end here */
+	kNameMax = 32,	/* the longest name the Mini takes */
+	kNameAlert = 200,	/* the name it can't take */
+	kIBeam = 1,	/* iBeamCursor */
 	kGeneva = 3,
 	kPollTicks = 60,
 	kRetryTicks = 600,	/* when the Mini isn't answering: each try waits a second */
@@ -102,7 +108,14 @@ static MiniSettings gSet;
 static unsigned long gLastPoll;
 
 static ControlHandle gChime, gPlay, gZone, gBright, gDim, gFrom, gUntil, gLevel;
-static ControlHandle gGroups[3];
+static ControlHandle gGroups[2];
+
+/* The name: a TextEdit field in a Platinum box. gNameKnown when the Mini answers
+ * 'MN' (one from before doesn't); gNameNow is its name as last read. */
+static TEHandle gName;
+static Rect gNameBox;
+static Boolean gNameKnown, gNameFocus;
+static Str63 gNameNow, gNameAtFocus;	/* the Mini's, and the field's when it took the focus */
 static MenuHandle gChimeMenu, gFromMenu, gUntilMenu, gZoneMenu, gRegions, gCities[kRegionCount];
 static short gChimeCount;
 static short gFromTimes[52], gFromCount, gUntilTimes[52], gUntilCount;	/* sun, line, 48 half hours, one more */
@@ -119,6 +132,7 @@ static short gCheckedMenu, gCheckedItem;
 
 /* Where things go: the label rectangles, so they can be redrawn alone */
 static Rect gFromLabel, gUntilLabel, gLevelLabel, gOffLabel, gDimHint, gFooter;
+static short gRowBase[4];	/* the first box's labels: their baselines */
 
 /* ---------------------------------------------------------------- text */
 
@@ -359,42 +373,10 @@ static void Label(const unsigned char *s, const Rect *r, Boolean on, Boolean era
 static void Hint(const unsigned char *s, short v, Boolean on)
 {
 	UseFont(kGeneva, 9, on);
-	DrawWords(s, kLeft, v, on);
+	DrawWords(s, kLabel, v, on);
 }
 
-/* Small pictures beside each group, in the menu bar item's style */
-static void DrawSpeaker(short h, short v)
-{
-	PolyHandle p = OpenPoly();
-	Rect r;
-	MoveTo(h + 2, v + 7);
-	LineTo(h + 7, v + 7);
-	LineTo(h + 13, v + 2);
-	LineTo(h + 13, v + 18);
-	LineTo(h + 7, v + 13);
-	LineTo(h + 2, v + 13);
-	LineTo(h + 2, v + 7);
-	ClosePoly();
-	ErasePoly(p);
-	FramePoly(p);
-	KillPoly(p);
-	SetRect(&r, h + 11, v + 5, h + 21, v + 15);
-	FrameArc(&r, 45, 90);
-	SetRect(&r, h + 9, v + 1, h + 25, v + 19);
-	FrameArc(&r, 45, 90);
-}
-
-static void DrawClock(short h, short v)
-{
-	Rect r;
-	SetRect(&r, h + 4, v + 1, h + 22, v + 19);
-	EraseOval(&r);
-	FrameOval(&r);
-	MoveTo(h + 13, v + 5);
-	LineTo(h + 13, v + 10);
-	LineTo(h + 17, v + 10);
-}
-
+/* The suns at the ends of the brightness slider */
 static void DrawSun(short h, short v, short radius, short rays, Boolean filled)
 {
 	Rect r;
@@ -447,7 +429,7 @@ static void DrawDimLabels(Boolean erase)
 {
 	Boolean on = gActive && gHaveState && (gSet.flags & kDimOn);
 	Label("\pFrom", &gFromLabel, on, erase);
-	Label("\puntil", &gUntilLabel, on, erase);
+	Label("\pto", &gUntilLabel, on, erase);
 	Label("\pHow dim", &gLevelLabel, on, erase);
 	if (erase) EraseRect(&gOffLabel);
 	UseFont(kGeneva, 9, on);
@@ -489,21 +471,219 @@ static void DrawFooter(void)
 	TETextBox(software + 1, software[0], &r, teFlushDefault);
 }
 
+/* ---------------------------------------------------------------- the name */
+
+static RGBColor kWhite = {0xFFFF, 0xFFFF, 0xFFFF};
+static RGBColor kEdge = {0xA4A4, 0xA1A1, 0xA4A4};	/* the group boxes' dark line */
+
+static Boolean NameLive(void)
+{
+	return gActive && gHaveState && gNameKnown;
+}
+
+/* TextEdit erases with the port's back colour: white inside the box */
+static void NameBack(Boolean in)
+{
+	RGBBackColor(in ? &kWhite : &kBackground);
+}
+
+/* A sunken Platinum box: grey above and left, white below and right, a black
+ * edge (grey when it can't be used), white inside */
+static void DrawNameBox(void)
+{
+	Rect r = gNameBox;
+	Boolean on = NameLive();
+	PenNormal();
+	RGBForeColor(&kEdge);
+	MoveTo(r.left, r.bottom - 1); LineTo(r.left, r.top); LineTo(r.right - 1, r.top);
+	RGBForeColor(&kWhite);
+	MoveTo(r.right - 1, r.top + 1); LineTo(r.right - 1, r.bottom - 1); LineTo(r.left + 1, r.bottom - 1);
+	InsetRect(&r, 1, 1);
+	RGBForeColor(on ? &kBlack : &kGrey);
+	FrameRect(&r);
+	InsetRect(&r, 1, 1);
+	NameBack(true);
+	EraseRect(&r);
+	UseFont(kGeneva, 12, on);
+	TEUpdate(&r, gName);
+	NameBack(false);
+}
+
+static void ShowName(const unsigned char *name)
+{
+	NameBack(true);
+	TESetText((Ptr)name + 1, name[0], gName);
+	TESetSelect(0, 0, gName);
+	TESelView(gName);	/* back to the start, if a long name had scrolled it */
+	TESetSelect(name[0], name[0], gName);
+	NameBack(false);
+	DrawNameBox();
+}
+
+/* The name as typed, as a Pascal string */
+static void TypedName(unsigned char *out)
+{
+	short n = (**gName).teLength;
+	if (n > 63) n = 63;
+	BlockMoveData(*(**gName).hText, out + 1, n);
+	out[0] = n;
+}
+
+static void Focus(Boolean on)
+{
+	MenuHandle edit = GetMenuHandle(kEditMenu);
+	short i;
+	if (on == gNameFocus) return;
+	gNameFocus = on;
+	NameBack(true);
+	if (on) {
+		TEActivate(gName);
+		TypedName(gNameAtFocus);
+	} else {
+		TEDeactivate(gName);
+	}
+	NameBack(false);
+	for (i = 3; i <= 7; i++) {	/* Cut, Copy, Paste, Clear, Select All */
+		if (on) EnableItem(edit, i);
+		else DisableItem(edit, i);
+	}
+}
+
+/* 4 characters a request, the last piece ending in a 0 (MiniLink.h, 'Mn') */
+static OSErr SendName(const unsigned char *name)
+{
+	short at, n = name[0], c[4], k;
+	OSErr err;
+	for (at = 0;; at += 4) {
+		for (k = 0; k < 4; k++) c[k] = at + k < n ? name[1 + at + k] : 0;
+		err = LinkControl3(kSetNameCall, at, (c[0] << 8) | c[1], (c[2] << 8) | c[3]);
+		if (err) return err;
+		if (at + 4 > n) return noErr;
+	}
+}
+
+static Boolean ReadName(void)
+{
+	unsigned char name[34];
+	unsigned short n = 0;
+	gNameKnown = LinkStatus(kNameCall, name, sizeof(name), &n) == noErr && n >= 1 && name[0] <= 32;
+	if (!gNameKnown) return false;
+	if (!SameBytes(name, gNameNow, name[0] + 1)) {
+		BlockMoveData(name, gNameNow, name[0] + 1);
+		if (!gNameFocus) ShowName(gNameNow);
+	}
+	return true;
+}
+
+/* Return, Enter, Tab or a click elsewhere: the Mini takes the name, cleaned as
+ * the settings page cleans it, or the alert says it can't and the old name
+ * comes back. tell false (the window going behind, quitting): no alert. */
+static Boolean TakeName(Boolean tell)
+{
+	Str63 typed;
+	OSErr err;
+	Boolean alerted = false;
+	if (!gNameFocus) return false;
+	TypedName(typed);
+	/* Not typed in (a rename from the phone meanwhile stays), or the Mini's already */
+	if (SameBytes(typed, gNameAtFocus, typed[0] + 1) || SameBytes(typed, gNameNow, typed[0] + 1)) {
+		Focus(false);
+		if (!SameBytes(typed, gNameNow, typed[0] + 1)) ShowName(gNameNow);
+		return false;
+	}
+	err = SendName(typed);
+	Focus(false);
+	if (err == paramErr && tell) {
+		StopAlert(kNameAlert, NULL);
+		alerted = true;
+	} else if (err && tell) SysBeep(10);
+	gNameNow[0] = 0;	/* shows what the Mini took, or the old name back */
+	if (!ReadName()) ShowName(gNameNow);
+	return alerted;
+}
+
+static void NameKey(char c)
+{
+	Boolean adds = c >= ' ' && c < 0x7F;
+	short sel = (**gName).selEnd - (**gName).selStart;
+	if (c == '\r' || c == 3 || c == '\t') {
+		TakeName(true);
+		return;
+	}
+	if (c == 0x1B) {	/* Escape: back to the Mini's name */
+		ShowName(gNameNow);
+		Focus(false);
+		return;
+	}
+	if (!adds && c != 8 && (c < 28 || c > 31)) return;	/* letters, Delete, the arrows */
+	if (adds && (**gName).teLength - sel >= kNameMax) {
+		SysBeep(5);
+		return;
+	}
+	NameBack(true);
+	UseFont(kGeneva, 12, true);
+	TEKey(c, gName);
+	NameBack(false);
+}
+
+/* Cut, Copy, Paste, Clear and Select All on the name, through the clipboard
+ * other programs use (TextEdit's own scrap stays inside the panel) */
+static void EditName(short item)
+{
+	short start = (**gName).selStart, end = (**gName).selEnd;
+	NameBack(true);
+	UseFont(kGeneva, 12, true);
+	if ((item == 3 || item == 4) && end > start) {
+		ZeroScrap();
+		HLock((**gName).hText);
+		PutScrap(end - start, 'TEXT', *(**gName).hText + start);
+		HUnlock((**gName).hText);
+	}
+	if (item == 3 || item == 6) TEDelete(gName);
+	if (item == 5) {
+		Handle h = NewHandle(0);
+		long off, n = h ? GetScrap(h, 'TEXT', &off) : 0;
+		if (n > 0) {
+			short room = kNameMax - ((**gName).teLength - (end - start)), k;
+			for (k = 0; k < n; k++)	/* one line of plain characters: stop at a Return */
+				if ((unsigned char)(*h)[k] < ' ' || (unsigned char)(*h)[k] > '~') break;
+			n = k;
+			if (n > room) {
+				n = room < 0 ? 0 : room;
+				SysBeep(5);
+			}
+			TEDelete(gName);
+			HLock(h);
+			TEInsert(*h, n, gName);
+			HUnlock(h);
+		}
+		if (h) DisposeHandle(h);
+	}
+	if (item == 7) TESetSelect(0, 32767, gName);
+	NameBack(false);
+}
+
 static void DrawWindow(void)
 {
 	Boolean on = gActive && gHaveState;
 	EraseRect(&gWin->portRect);
 	UseFont(0, 12, true);
 	DrawControls(gWin);
+	UseFont(0, 12, on);
+	DrawWords("\pName", kLabel, gRowBase[0], on && gNameKnown);
+	DrawWords("\pStartup chime", kLabel, gRowBase[1], on);
+	DrawWords("\pTime zone", kLabel, gRowBase[2], on);
+	DrawWords("\pBrightness", kLabel, gRowBase[3], on);
+	UseFont(kGeneva, 12, on && gNameKnown);
+	DrawWords("\p.local", gNameBox.right + 4, gRowBase[0], on && gNameKnown);
 	RGBForeColor(on ? &kBlack : &kGrey);
-	DrawSpeaker(22, 30);
-	DrawClock(22, 104);
-	DrawSun(35, 188, 4, 2, false);
-	DrawSun(kLeft + 4, 185, 3, 0, false);
-	DrawSun(316, 185, 3, 2, true);
-	Hint("\pPlays when the Mini starts.", 63, on);
-	Hint("\pFor the Mac's clock and the dimming times.", 137, on);
-	Hint("\pThe Mini's dial changes this too.", 211, on);
+	{
+		Rect b = (**gBright).contrlRect;
+		short v = (b.top + b.bottom) / 2;
+		DrawSun(b.left - 8, v, 3, 0, false);
+		DrawSun(b.right + 12, v, 3, 2, true);
+	}
+	DrawNameBox();
 	DrawDimLabels(false);
 	DrawFooter();
 	UseFont(0, 12, true);
@@ -523,7 +703,6 @@ static void Enable(ControlHandle c, Boolean on, Boolean draw)
 static void UpdateEnables(Boolean draw)
 {
 	Boolean live = gActive && gHaveState, dim = live && (gSet.flags & kDimOn);
-	short i;
 	Enable(gChime, live, draw);
 	Enable(gPlay, live && gSet.chime > 0, draw);
 	Enable(gZone, live && gZoneCount > 0, draw);
@@ -532,7 +711,11 @@ static void UpdateEnables(Boolean draw)
 	Enable(gFrom, dim, draw);
 	Enable(gUntil, dim, draw);
 	Enable(gLevel, dim, draw);
-	for (i = 0; i < 3; i++) Enable(gGroups[i], gActive, false);	/* drawing one would cover what's inside */
+	Enable(gGroups[0], gActive, false);	/* drawing it would cover what's inside; gGroups[1] is gDim */
+	if (!NameLive() && gNameFocus) {	/* can't be edited now: the Mini's name back */
+		Focus(false);
+		ShowName(gNameNow);
+	}
 	if (draw && dim != gDimLabelsOn) DrawDimLabels(true);
 	else if (draw) {
 		Str255 s;
@@ -637,41 +820,53 @@ static void MakeWindow(void)
 	AppendMenu(gZoneMenu, "\px");
 
 	/* Controls draw in the reverse order they're made: the group boxes last, so
-	 * they're drawn first, behind what's in them */
-	gChime = NewPopup(28, kLeft, 240, kChimeMenu);
-	SetRect(&r, kLeft + 250, 28, kLeft + 320, 48);
+	 * they're drawn first, behind what's in them. The first box's rows, 32
+	 * pixels each: Name, Startup chime, Time zone, Brightness, labels on the
+	 * left, controls ending at kRight, as on the settings page. */
+	for (i = 0; i < 4; i++) gRowBase[i] = 10 + 32 * i + 21;
+	SetRect(&gNameBox, 198, 16, 331, 37);
+	UseFont(kGeneva, 12, true);
+	{
+		/* One line that scrolls sideways to keep the insertion point in view,
+		 * as in a dialog's text box: no wrapping, a wide page behind the box */
+		Rect view = gNameBox, page;
+		InsetRect(&view, 5, 3);
+		view.top += 1;
+		page = view;
+		page.right = page.left + 1000;
+		NameBack(true);
+		gName = TENew(&page, &view);
+		(**gName).crOnly = -1;
+		TEAutoView(true, gName);
+		NameBack(false);
+	}
+	UseFont(0, 12, true);
+	gChime = NewPopup(46, kRight - 70 - 8 - 172, 172, kChimeMenu);
+	SetRect(&r, kRight - 70, 46, kRight, 66);
 	gPlay = NewControl(gWin, &r, "\pPlay", true, 0, 0, 1, kPushButtonProc, 0);
+	gZone = NewPopup(78, kRight - 210, 210, kZoneMenu);
+	gBright = NewSlider(112, kRight - 20 - 236, kRight - 20);
 
-	gZone = NewPopup(102, kLeft, 210, kZoneMenu);
-
-	gBright = NewSlider(176, kLeft + 12, 304);
-	SetRect(&r, kLeft, 220, kLeft + 240, 238);
-	gDim = NewControl(gWin, &r, "\pDim the screen at night", true, 0, 0, 1, kCheckBoxProc, 0);
-
-	h = kLeft;
-	SetRect(&gFromLabel, h, 248, h + StringWidth("\pFrom"), 248 + fi.ascent + fi.descent);
-	h = gFromLabel.right + 6;
-	gFrom = NewPopup(246, h, 100, kFromMenu);
-	h += 100 + 8;
-	SetRect(&gUntilLabel, h, 248, h + StringWidth("\puntil"), 248 + fi.ascent + fi.descent);
-	h = gUntilLabel.right + 6;
-	gUntil = NewPopup(246, h, 100, kUntilMenu);
-	SetRect(&gLevelLabel, kLeft, 280, kLeft + StringWidth("\pHow dim"), 280 + fi.ascent + fi.descent);
+	/* The second box, headed by its checkbox: From ... to ..., How dim, the hint */
+	h = kRight - 100 - 24 - 100;
+	SetRect(&gFromLabel, kLabel, 189 - fi.ascent, kLabel + StringWidth("\pFrom"), 189 + fi.descent);
+	gFrom = NewPopup(173, h, 100, kFromMenu);
+	SetRect(&gUntilLabel, h + 100 + 6, 189 - fi.ascent, h + 100 + 6 + StringWidth("\pto"), 189 + fi.descent);
+	gUntil = NewPopup(173, kRight - 100, 100, kUntilMenu);
+	SetRect(&gLevelLabel, kLabel, 221 - fi.ascent, kLabel + StringWidth("\pHow dim"), 221 + fi.descent);
 	/* "Off" at the slider's left end, in the hints' font, level with its track */
 	UseFont(kGeneva, 9, true);
-	SetRect(&gOffLabel, gLevelLabel.right + 8, 280, gLevelLabel.right + 8 + StringWidth("\pOff"), 291);
+	SetRect(&gOffLabel, kRight - 164 - 4 - StringWidth("\pOff"), 206, kRight - 164 - 4, 217);
 	UseFont(0, 12, true);
-	gLevel = NewSlider(279, gOffLabel.right + 4, gOffLabel.right + 164);
+	gLevel = NewSlider(205, kRight - 164, kRight);
 	SetControlMinimum(gLevel, 0);
-	SetRect(&gDimHint, kLeft, 305, 380, 317);
+	SetRect(&gDimHint, kLabel, 232, 380, 244);
 
-	SetRect(&r, 10, 6, kWidth - 10, 74);
-	gGroups[0] = NewControl(gWin, &r, "\pStartup Chime", true, 0, 0, 1, kGroupBoxProc, 0);
-	SetRect(&r, 10, 82, kWidth - 10, 148);
-	gGroups[1] = NewControl(gWin, &r, "\pTime Zone", true, 0, 0, 1, kGroupBoxProc, 0);
-	SetRect(&r, 10, 156, kWidth - 10, 328);
-	gGroups[2] = NewControl(gWin, &r, "\pBrightness", true, 0, 0, 1, kGroupBoxProc, 0);
-	SetRect(&gFooter, 12, 338, kWidth - 12, kHeight - 4);
+	SetRect(&r, 10, 8, kWidth - 10, 141);
+	gGroups[0] = NewControl(gWin, &r, "\p", true, 0, 0, 1, kGroupBoxProc, 0);
+	SetRect(&r, 10, 154, kWidth - 10, 253);
+	gDim = gGroups[1] = NewControl(gWin, &r, "\pDim at night", true, 0, 0, 1, kGroupBoxCheckProc, 0);
+	SetRect(&gFooter, 12, 262, kWidth - 12, kHeight - 4);
 
 	UpdateEnables(false);
 	ShowWindow(gWin);
@@ -747,6 +942,16 @@ static void Click(Point where)
 	ControlHandle c;
 	short part, v;
 	GlobalToLocal(&where);
+	if (PtInRect(where, &gNameBox)) {
+		if (!NameLive()) return;
+		Focus(true);
+		NameBack(true);
+		UseFont(kGeneva, 12, true);
+		TEClick(where, false, gName);
+		NameBack(false);
+		return;
+	}
+	if (TakeName(true)) return;	/* the alert took that click; the mouse is somewhere else now */
 	part = FindControl(where, gWin, &c);
 	if (!part || !gHaveState) return;
 	if (c == gZone) {
@@ -808,10 +1013,11 @@ static Boolean Poll(void)
 		if (gHaveState) {
 			gHaveState = false;
 			UpdateEnables(true);
-			DrawFooter();
+			InvalRect(&gWin->portRect);	/* the rows' labels grey too */
 		}
 		return false;
 	}
+	if (!gHaveState) InvalRect(&gWin->portRect);	/* back: the labels too */
 	footer = !gHaveState || ((s.flags ^ gState.flags) & kWiFi) || !SameBytes(s.ssid, gState.ssid, sizeof(s.ssid)) ||
 	         !SameBytes(s.ip, gState.ip, sizeof(s.ip)) || !SameBytes(p.software, gSet.software, sizeof(p.software)) ||
 	         !SameBytes(p.update, gSet.update, sizeof(p.update));
@@ -822,6 +1028,11 @@ static Boolean Poll(void)
 	gState = s;
 	gSet = p;
 	gHaveState = true;
+	{
+		Boolean knew = gNameKnown;
+		ReadName();
+		if (knew != gNameKnown) InvalRect(&gWin->portRect);	/* the row greys or comes back */
+	}
 	ShowSettings();
 	UpdateEnables(true);
 	if (footer) DrawFooter();
@@ -830,6 +1041,7 @@ static Boolean Poll(void)
 
 static void Activate(Boolean on)
 {
+	if (!on) TakeName(false);
 	gActive = on;
 	UpdateEnables(false);
 	InvalRect(&gWin->portRect);
@@ -845,7 +1057,7 @@ static void DoMenu(long choice)
 	} else if (menu == kFileMenu) {
 		if (item == kCloseItem || item == kQuitItem) gQuit = true;
 	} else if (menu == kEditMenu) {
-		SystemEdit(item - 1);
+		if (!SystemEdit(item - 1) && gNameFocus) EditName(item);
 	}
 	HiliteMenu(0);
 }
@@ -870,6 +1082,7 @@ static void DoEvent(EventRecord *e)
 	case keyDown:
 	case autoKey:
 		if (e->modifiers & cmdKey) DoMenu(MenuKey(e->message & charCodeMask));
+		else if (gNameFocus) NameKey(e->message & charCodeMask);
 		break;
 	case updateEvt:
 		if ((WindowPtr)e->message == gWin) {
@@ -940,8 +1153,20 @@ int main(void)
 
 	while (!gQuit) {
 		if (WaitNextEvent(everyEvent, &e, 20, NULL)) DoEvent(&e);
+		if (gNameFocus) {
+			NameBack(true);
+			TEIdle(gName);
+			NameBack(false);
+		}
+		if (gActive && FrontWindow() == gWin) {
+			Point pt;
+			GetMouse(&pt);
+			if (PtInRect(pt, &gNameBox) && NameLive()) SetCursor(*GetCursor(kIBeam));
+			else SetCursor(&qd.arrow);
+		}
 		if (TickCount() - gLastPoll >= (gHaveState ? kPollTicks : kRetryTicks)) Poll();
 	}
+	TakeName(false);
 	/* The modem port stays open: Maclock Status uses it too */
 	return 0;
 }

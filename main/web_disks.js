@@ -11,6 +11,8 @@ var MiniDisks = (function () {
   var FORMATS = "A Mac disk image (.hda, .dsk, .img, .hfv), or a .zip of one.";
   var ICON = '<svg class="dico" width="32" height="10" viewBox="0 0 32 10" shape-rendering="crispEdges" aria-hidden="true">' +
     '<rect x="1" y="1" width="30" height="8" fill="#fff"/><path d="M1 0h30v1H1zM0 1h1v8H0zM31 1h1v8h-1zM1 9h30v1H1zM4 6h2v1H4z"/></svg>';
+  var DOTS = '<svg width="13" height="3" viewBox="0 0 13 3" aria-hidden="true"><circle cx="1.5" cy="1.5" r="1.5"/>' +
+    '<circle cx="6.5" cy="1.5" r="1.5"/><circle cx="11.5" cy="1.5" r="1.5"/></svg>';
 
   function esc(s) {
     return String(s).replace(/[&<>"']/g, function (c) {
@@ -80,13 +82,13 @@ var MiniDisks = (function () {
   // opts.busy(on) around an upload, opts.hint to list the formats.
   function addForm(el, opts, error) {
     el.innerHTML = (error ? '<div class="err">' + esc(error) + "</div>" : "") +
-      '<input id="dfile" type="file" hidden><button class="up" id="dup" type="button">Upload…</button>' +
+      '<input id="dfile" type="file" hidden><div class="up"><button id="dup" type="button">Upload…</button>' +
+      (opts.cancel ? '<button id="dcancel" type="button">Cancel</button>' : "") + "</div>" +
       '<div class="addrow"><input id="durl" type="url" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false"' +
       ' placeholder="Or paste a link" aria-label="A link to a disk image"><button id="dlink" type="button">Download</button></div>' +
-      (opts.hint ? '<p class="hint">' + FORMATS + "</p>" : "") +
-      (opts.cancel ? '<p class="or"><a href="#" id="dcancel">Cancel</a></p>' : "");
+      (opts.hint ? '<p class="hint">' + FORMATS + "</p>" : "");
     var $ = function (id) { return el.querySelector("#" + id); };
-    if (opts.cancel) $("dcancel").onclick = function (e) { e.preventDefault(); opts.cancel(); };
+    if (opts.cancel) $("dcancel").onclick = function () { opts.cancel(); };
     $("dup").onclick = function () { $("dfile").click(); };
     $("dfile").onchange = function () {
       var f = this.files[0];
@@ -138,9 +140,10 @@ var MiniDisks = (function () {
     ask.className = "ask";
     document.body.appendChild(ask);
 
-    function confirm(text, yes, then) {
-      ask.innerHTML = "<p>" + esc(text) + '</p><div class="acts"><button class="no" type="button">Cancel</button>' +
-        '<button class="yes" type="button">' + esc(yes) + "</button></div>";
+    // The action is the default button, except one that can't be undone: then Cancel is
+    function confirm(text, yes, then, risky) {
+      ask.innerHTML = "<p>" + esc(text) + '</p><div class="acts"><button class="no' + (risky ? ' dflt" autofocus' : '"') +
+        ' type="button">Cancel</button><button class="yes' + (risky ? '"' : ' dflt" autofocus') + ' type="button">' + esc(yes) + "</button></div>";
       ask.querySelector(".no").onclick = function () { ask.close(); };
       ask.querySelector(".yes").onclick = function () { ask.close(); then(); };
       ask.showModal();
@@ -250,19 +253,17 @@ var MiniDisks = (function () {
       if (a) h += '<div class="note"><span>' + esc(a.name) + ' is in. Restart your Mac to see it.</span>' +
         '<button id="drestart" type="button">Restart</button></div>';
       if (busy) h += jobBlock(job);
-      h += '<div class="dl">';
+      h += '<div class="well dl">';
       data.disks.forEach(function (d, i) {
-        h += '<div class="dr">' + ICON + '<span class="nm"><span class="n">' + esc(d.name) + "</span>" +
-          (d.startup ? '<span class="st">Starts up the Mac</span>' : "") + '</span><span class="z">' + size(d.size) + "</span>" +
+        h += '<div class="dr">' + ICON + '<span class="nm"><span class="nl"><span class="n">' + esc(d.name) + "</span>" +
+          (d.startup ? '<span class="tag">Startup</span>' : "") + '</span><span class="z">' + size(d.size) + "</span></span>" +
           (busy ? "" : '<button class="dots" type="button" data-i="' + i + '" aria-haspopup="menu" aria-label="' +
-            esc("What to do with " + d.name) + '">⋯</button>') + "</div>";
+            esc("What to do with " + d.name) + '">' + DOTS + "</button>") + "</div>";
       });
-      if (!data.disks.length) h += '<p class="small" style="margin:10px">No disks on the SD card.</p>';
-      h += '</div><p class="freeline">' + size(data.free) + " free on the SD card</p>";
-      if (!busy) {
-        h += '<div id="dadd"><button id="daddb" type="button">Add a Disk…</button>' +
-          (data.ours ? "" : '<p class="or"><a href="#" id="dours">Get Mac OS 8.1 again</a></p>') + "</div>";
-      }
+      if (!data.disks.length) h += '<p class="small" style="margin:0;padding:10px">No disks on the SD card.</p>';
+      h += '</div><div class="foot"><span class="muted">' + size(data.free) + " free on the SD card</span>" +
+        (busy ? "" : '<button id="daddb" type="button">Add a Disk…</button>') + "</div>";
+      if (!busy) h += '<div id="dadd">' + (data.ours ? "" : '<p class="or"><a href="#" id="dours">Get Mac OS 8.1 again</a></p>') + "</div>";
       body.innerHTML = h;
       body.querySelectorAll(".dots").forEach(function (b) {
         b.onclick = function (e) {
@@ -278,6 +279,7 @@ var MiniDisks = (function () {
       if (addb) addb.onclick = function () {
         error = "";
         mode = "add";
+        addb.hidden = true;
         var box = body.querySelector("#dadd");
         box.className = "rule";
         addForm(box, {
@@ -322,7 +324,7 @@ var MiniDisks = (function () {
               if (j.error) { error = j.error; draw(); return; }
               going("Removing it and restarting your Mac…");
             });
-          });
+          }, true);
     }
 
     refresh();

@@ -41,6 +41,9 @@ enum {
 	kSetBrightness = 0x4D62,	/* 'Mb' */
 	kPlayChime = 0x4D70,	/* 'Mp' */
 	kRestarting = 0x4D72,	/* 'Mr' */
+	kName = 0x4D4E,	/* 'MN' */
+	kSetName = 0x4D6E,	/* 'Mn' */
+	kNameSize = 34,
 	kVersion = 1,
 	kRequestSize = 10,
 	kStatusSize = 62,
@@ -145,6 +148,12 @@ static int status_block(int code, uint8 *p)
 		put16(p + 134, s.sunrise);
 		return kSettingsSize;
 	}
+	if (code == kName) {
+		mac_link_get(&s);
+		memset(p, 0, kNameSize);
+		put_pstr(p, s.hostname, 32);
+		return kNameSize;
+	}
 	if (code == kZones) {
 		int count = settings_tz_count(), at = 2;
 		for (int i = 0; i < count && at + 256 <= kReplyMax - 6; i++) at += put_pstr(p + at, settings_tz_name(i), 255);
@@ -154,11 +163,40 @@ static int status_block(int code, uint8 *p)
 	return -1;
 }
 
+/* A new name coming in, 4 characters a request ('Mn'): what's come so far */
+static char name_in[64];
+static int name_len = -1;	/* -1 between names */
+
+static int set_name(int at, int v2, int v3)
+{
+	if (at == 0) name_len = 0;
+	if (at < 0 || at != name_len) {	/* not the next piece: start again */
+		name_len = -1;
+		return paramErr;
+	}
+	const char c[4] = {(char)((v2 >> 8) & 0xFF), (char)(v2 & 0xFF), (char)((v3 >> 8) & 0xFF), (char)(v3 & 0xFF)};
+	for (int i = 0; i < 4; i++) {
+		if (!c[i]) {
+			name_in[name_len] = 0;
+			name_len = -1;
+			return mac_link_set_name(name_in) ? 0 : paramErr;
+		}
+		if (name_len >= (int)sizeof(name_in) - 1) {
+			name_len = -1;
+			return paramErr;
+		}
+		name_in[name_len++] = c[i];
+	}
+	return 0;
+}
+
 /* A set request's result: 0 done, paramErr for a value out of range, or 1 for
  * a code that isn't a set request */
 static int set(int code, int v, int v2, int v3)
 {
 	switch (code) {
+	case kSetName:
+		return set_name(v, v2, v3);
 	case kSetChime:
 		if (v < 0 || v > mac_link_chime_count()) return paramErr;
 		mac_link_set_chime(v);
@@ -201,6 +239,7 @@ static void answer(void)
 	int16 v3 = (int16)((request[8] << 8) | request[9]);
 	uint8 *data = reply + 6;
 	if (code == kStatus && (v & 1)) mac_link_heard_restarter();	/* Maclock Status: it restarts Mac OS when asked */
+	if (code == kStatus) mac_link_heard_memory((uint16)v2, (uint16)v3);	/* and how much of Mac OS's memory is in use */
 	int n = status_block(code, data);
 	if (n < 0) {
 		int result = set(code, v, v2, v3);

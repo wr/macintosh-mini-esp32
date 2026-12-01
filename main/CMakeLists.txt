@@ -71,9 +71,10 @@ idf_component_register(
     SRCS ${OURS} ${CORE} ${SLIRP}
     INCLUDE_DIRS . ${B2}/include ${B2}/uae_cpu ${GEN} ${B2}/slirp
     PRIV_INCLUDE_DIRS ${OS8}
-    EMBED_TXTFILES web_screen.js web_screen.css web_disks.js
+    EMBED_TXTFILES web_style.css web_settings.js web_screen.js web_screen.css web_disks.js
+    EMBED_FILES favicon.png  # the web pages' icon, a compact Mac drawn for this project
     REQUIRES esp_lcd esp_driver_ledc esp_driver_gpio esp_driver_sdmmc esp_driver_uart esp_driver_i2s esp_driver_i2c
-             sdmmc fatfs vfs esp_timer esp_mm
+             sdmmc fatfs vfs esp_timer esp_mm esp_psram
              esp_wifi esp_netif esp_event nvs_flash
              esp_http_server esp_http_client esp-tls mbedtls esp_rom
              esp_https_ota app_update json usb vfs)

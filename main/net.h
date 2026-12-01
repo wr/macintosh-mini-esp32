@@ -24,6 +24,7 @@ void net_rejoin_saved(void);
 bool net_connected(void);
 bool net_connected_to(const char *ssid);	/* connected, and to that network */
 void net_stop_joining(void);	/* stop trying any network */
+void net_set_hostname(const char *name);	/* the name the Mini gives the router, from its next lease */
 const char *net_ip(void);	/* "10.0.1.57" while connected, else NULL */
 bool net_signal(char *ssid, size_t size, int *rssi);	/* the network joined and its signal; asks the radio */
 int net_join_failure(void);	/* Wi-Fi reason code of the last failed join, or 0 */

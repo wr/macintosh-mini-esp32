@@ -12,6 +12,7 @@
 #include "board.h"
 #include "net.h"
 #include "settings.h"
+#include "setup.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -25,7 +26,7 @@
 static const char *TAG = "mac_link";
 
 /* Changes from Mac OS not saved yet */
-enum { CHANGED_CHIME = 1, CHANGED_DIM = 2, CHANGED_TIMES = 4, CHANGED_LEVEL = 8, CHANGED_TZ = 16 };
+enum { CHANGED_CHIME = 1, CHANGED_DIM = 2, CHANGED_TIMES = 4, CHANGED_LEVEL = 8, CHANGED_TZ = 16, CHANGED_NAME = 32 };
 
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 static mac_link_state_t state = {.battery = -1, .tz = -1};	/* under lock */
@@ -76,6 +77,7 @@ static void refresh(void)
 	s.tz = settings_tz_index(set.tz_name);
 	s.tz_has_place = settings_tz_has_place(set.tz_name);
 	settings_sun_times(set.tz_name, &s.sunset, &s.sunrise);
+	strlcpy(s.hostname, set.hostname, sizeof(s.hostname));
 	taskENTER_CRITICAL(&lock);
 	/* A change that arrived meanwhile shows until it's saved */
 	if (changed & CHANGED_CHIME) s.chime = state.chime;
@@ -83,6 +85,7 @@ static void refresh(void)
 	if (changed & CHANGED_TIMES) s.dim_from = state.dim_from, s.dim_until = state.dim_until;
 	if (changed & CHANGED_LEVEL) s.dim_level = state.dim_level;
 	if (changed & CHANGED_TZ) s.tz = state.tz, s.tz_has_place = state.tz_has_place;
+	if (changed & CHANGED_NAME) strlcpy(s.hostname, state.hostname, sizeof(s.hostname));
 	state = s;
 	taskEXIT_CRITICAL(&lock);
 }
@@ -104,8 +107,11 @@ static void save_changes(void)
 	if (what & CHANGED_TIMES) s.dim_from = want.dim_from, s.dim_until = want.dim_until;
 	if (what & CHANGED_LEVEL) s.dim_level = want.dim_level;
 	if ((what & CHANGED_TZ) && settings_tz_name(want.tz)) strlcpy(s.tz_name, settings_tz_name(want.tz), sizeof(s.tz_name));
+	bool renamed = (what & CHANGED_NAME) && strcmp(s.hostname, want.hostname) != 0;
+	if (what & CHANGED_NAME) strlcpy(s.hostname, want.hostname, sizeof(s.hostname));
 	ESP_LOGI(TAG, "settings from Mac OS");
 	if (!settings_save(&s)) ESP_LOGW(TAG, "settings didn't save");
+	else if (renamed) setup_web_name(s.hostname);	/* answer to the new name, as a rename from the settings page does */
 	taskENTER_CRITICAL(&lock);
 	if (changes == seen) changed = 0;	/* otherwise save again, with the newer ones */
 	taskEXIT_CRITICAL(&lock);
@@ -191,6 +197,15 @@ void mac_link_set_tz(int tz)
 	if (!settings_tz_name(tz)) return;
 	bool place = settings_tz_has_place(settings_tz_name(tz));
 	CHANGE(CHANGED_TZ, (state.tz = tz, state.tz_has_place = place));
+}
+
+bool mac_link_set_name(const char *typed)
+{
+	char name[sizeof(state.hostname)];
+	strlcpy(name, typed, sizeof(name));
+	if (!settings_hostname_clean(name)) return false;
+	CHANGE(CHANGED_NAME, strlcpy(state.hostname, name, sizeof(state.hostname)));
+	return true;
 }
 
 void mac_link_play_chime(int chime)
@@ -299,6 +314,44 @@ bool mac_link_restart_asked(void)
 	return asked;
 }
 
+/* ---------------------------------------------------------------- Mac OS's memory */
+
+/* The last amounts, packed in one word (all << 16 | free, 64 KB units) so core 0
+ * never reads one from one request and one from the next. Kept until the Mac
+ * starts again: Maclock Status only asks while applications wait for events,
+ * and it can't be taken out without a restart. */
+#define STARTING_MS 90000	/* Mac OS has loaded its extensions by then */
+#define ASKING_MS 30000	/* a Maclock Status that reports memory has done so this long after it first asked */
+static volatile uint32_t mac_start_ms, status_ms, memory;	/* ms, as above */
+static volatile bool status_heard, memory_heard;	/* since the Mac started */
+
+void mac_link_heard_memory(unsigned all, unsigned free)
+{
+	if (!status_heard) {
+		status_ms = (uint32_t)(esp_timer_get_time() / 1000);
+		status_heard = true;
+	}
+	if (!all) return;	/* Maclock Setup, an older Maclock Status, or no Process Manager yet */
+	memory = (all & 0xFFFF) << 16 | (free & 0xFFFF);
+	memory_heard = true;
+}
+
+int mac_link_memory(uint64_t *all, uint64_t *free)
+{
+	uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+	if (memory_heard) {
+		uint32_t m = memory;	/* the flag first: a restart clears it before the word */
+		if (m >> 16) {
+			*all = (uint64_t)(m >> 16) << 16;
+			*free = (uint64_t)(m & 0xFFFF) << 16;
+			if (*free > *all) *free = *all;
+			return MAC_MEM_OK;
+		}
+	}
+	if (status_heard) return now - status_ms < ASKING_MS ? MAC_MEM_STARTING : MAC_MEM_OLD;
+	return now - mac_start_ms < STARTING_MS ? MAC_MEM_STARTING : MAC_MEM_NONE;
+}
+
 void mac_link_restarting(bool ok, int err, int where)
 {
 	if (!asked) return;
@@ -313,6 +366,9 @@ void mac_link_restarting(bool ok, int err, int where)
  * its own restarts only Mac OS, as before. */
 void mac_link_mac_reset(void)
 {
+	mac_start_ms = (uint32_t)(esp_timer_get_time() / 1000);
+	status_heard = memory_heard = false;
+	memory = 0;
 	heard = false;
 	asked = false;
 	if ((restart_state == IDLE && !taken) || !restarter) return;

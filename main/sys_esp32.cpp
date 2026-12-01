@@ -15,6 +15,7 @@
 #include "macos_util.h"
 #include "prefs.h"
 #include "sys.h"
+#include "web_screen.h"
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -23,7 +24,9 @@
 static const char *TAG = "sys";
 
 /* Disk statistics for the speed log */
-volatile uint32 disk_reads, disk_read_kb, disk_read_us;
+volatile uint32 disk_reads, disk_read_kb, disk_read_us, disk_writes;
+
+extern "C" uint32_t web_screen_disk_count(void) { return disk_reads + disk_writes; }
 
 struct file_handle {
 	file_handle *next;	/* open images, for SysFlushAll */
@@ -131,6 +134,7 @@ size_t Sys_write(void *arg, void *buffer, loff_t offset, size_t length)
 	/* With a cluster map FatFs can't grow the file, which a disk image never needs */
 	if (offset + (loff_t)length > fh->size) length = offset < fh->size ? (size_t)(fh->size - offset) : 0;
 	if (f_lseek(&fh->fil, (FSIZE_t)offset) != FR_OK || f_write(&fh->fil, buffer, length, &n) != FR_OK) n = 0;
+	disk_writes = disk_writes + 1;
 	return n;
 }
 

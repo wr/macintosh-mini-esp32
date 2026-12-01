@@ -19,6 +19,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 
 uint64 GetTicks_usec(void) { return (uint64)esp_timer_get_time(); }
 
@@ -91,31 +92,39 @@ void idle_resume(void)
 	if (w) xSemaphoreGive(w);
 }
 
-/* The share of the last few seconds the 68k was awake */
+/* The share of the last few seconds the 68k was awake, and the same for core
+ * 0, which runs everything else (from its idle task's run time; both counters
+ * are microseconds) */
 #define BUSY_SECONDS 3
-static volatile int busy_percent;
+static volatile int busy_percent, board_busy;
 
 void mac_busy_update(void)
 {
-	static uint32 at[BUSY_SECONDS], asleep[BUSY_SECONDS];	/* the oldest is at [i] */
+	static uint32 at[BUSY_SECONDS], asleep[BUSY_SECONDS], idle0[BUSY_SECONDS];	/* the oldest is at [i] */
 	static int i;
 	static bool started;
 	uint32 now = (uint32)esp_timer_get_time(), slept = asleep_usec;
+	uint32 rest0 = (uint32)ulTaskGetIdleRunTimeCounterForCore(0);
 	if (!started) {	/* count from the Mac's start, not the board's */
 		for (int k = 0; k < BUSY_SECONDS; k++) {
 			at[k] = now;
 			asleep[k] = slept;
+			idle0[k] = rest0;
 		}
 		started = true;
 		return;
 	}
-	uint32 span = now - at[i], idle = slept - asleep[i];
+	uint32 span = now - at[i], idle = slept - asleep[i], spare = rest0 - idle0[i];
 	at[i] = now;
 	asleep[i] = slept;
+	idle0[i] = rest0;
 	i = (i + 1) % BUSY_SECONDS;
 	if (span == 0) return;
 	if (idle > span) idle = span;
+	if (spare > span) spare = span;
 	busy_percent = (int)(100 - (uint64)idle * 100 / span);
+	board_busy = (int)(100 - (uint64)spare * 100 / span);
 }
 
 int mac_busy_percent(void) { return busy_percent; }
+int board_busy_percent(void) { return board_busy; }
