@@ -24,18 +24,29 @@ typedef struct {
 	bool ours;	/* our Mac OS 8.1 disk */
 	bool startup;	/* the one that starts up the Mac */
 	bool marked;	/* deleted at the Mini's next start */
+	bool mounted;	/* one of the Mac's disks, from its next start on */
+	bool pending;	/* mounted or unmounted since the Mac started: a restart applies it */
 } disk_info_t;
 
-/* Every disk on the card, the startup disk first. */
+/* Every disk on the card: the startup disk first, then the Mac's other disks,
+ * then the ones that aren't mounted. */
 int disks_list(disk_info_t *out, int max);
 bool disks_any_bootable(void);
 /* The disk that starts up the Mac: the one chosen, if it's still there and
  * can; else our disk; else the first that can. "" if none can. */
 void disks_startup(char *file, size_t size);
 bool disks_set_startup(const char *file);	/* NULL forgets the choice */
-/* Give Basilisk II every disk, the startup disk first, unless the prefs file
- * on the card names its own. */
+/* Make a disk on the card one of the Mac's, or not one any more. The Mac
+ * sees it at its next start; the file stays where it is. */
+bool disks_set_mounted(const char *file, bool on);
+/* Give Basilisk II every mounted disk, the startup disk first, unless the
+ * prefs file on the card names its own. */
 void disks_add_prefs(void);
+/* What disks_add_prefs gave the Mac at this start: NULL first, then each
+ * disk. disks_is_open() is whether the Mac may have a disk open: it was
+ * given it, or nothing says what it was given. */
+void disks_given(const char *file);
+bool disks_is_open(const char *file);
 /* Remove what an interrupted transfer left (before anything starts one). */
 void disks_clean_up(void);
 bool disks_remove(const char *file);

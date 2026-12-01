@@ -1,16 +1,20 @@
 /*
  * disks_web.c - the Disks window's side on the Mini: the list, disks
- * coming in (uploads and links), switching the startup disk, deleting one,
- * and sending a copy back
+ * coming in (uploads and links), switching the startup disk, mounting and
+ * unmounting, deleting one, and sending a copy back
  *
  *   GET  /disks.json          the disks, free space and the transfer going on
  *   POST /disks/upload        a piece of an upload (headers below), in order
  *   POST /disks/link          url=…: download a disk from a link
  *   POST /disks/ours          download our Mac OS 8.1 disk again
  *   POST /disks/restart       [file=…]: start up from that disk; restarts
- *   POST /disks/delete        file=…: delete it when the Mac next restarts;
- *                             with undo=1, not after all
+ *   POST /disks/mount         file=…&on=1 or 0: one of the Mac's disks, or not,
+ *                             from the Mac's next restart
+ *   POST /disks/delete        file=…: delete it when the Mac next restarts, or
+ *                             at once if the Mac doesn't have it open; with
+ *                             undo=1, not after all
  *   GET  /disks/copy?file=…   the disk, gzip-encoded; the Mac pauses meanwhile
+ *                             if it has the disk open
  *
  * An upload comes in pieces of about 1 MB, so the page never holds more than
  * that and the web server is never held up for long: X-Disk-Name (URI-encoded),
@@ -21,8 +25,10 @@
  * own tasks, so the screen keeps streaming meanwhile.
  *
  * Restarting asks Mac OS first (mac_link.h), so applications can ask to save.
- * A disk to delete is only marked until the Mini starts again, since Mac OS
- * keeps it open until then; the owner restarts once for any number of them.
+ * Basilisk II takes its disks when it starts, so a disk added, mounted or
+ * unmounted shows on the Mac after a restart ("pending" in the list), and a
+ * disk the Mac has open is only marked for deleting until then; the owner
+ * restarts once for any number of changes.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -197,9 +203,10 @@ static esp_err_t on_list(httpd_req_t *req)
 		put_str(&b, d[i].file);
 		put(&b, ",\"name\":");
 		put_str(&b, d[i].name);
-		put(&b, ",\"size\":%llu,\"boots\":%s,\"ours\":%s,\"startup\":%s,\"marked\":%s}", (unsigned long long)d[i].size,
-		    d[i].boots ? "true" : "false", d[i].ours ? "true" : "false", d[i].startup ? "true" : "false",
-		    d[i].marked ? "true" : "false");
+		put(&b, ",\"size\":%llu,\"boots\":%s,\"ours\":%s,\"startup\":%s,\"marked\":%s,\"mounted\":%s,\"pending\":%s}",
+		    (unsigned long long)d[i].size, d[i].boots ? "true" : "false", d[i].ours ? "true" : "false",
+		    d[i].startup ? "true" : "false", d[i].marked ? "true" : "false", d[i].mounted ? "true" : "false",
+		    d[i].pending ? "true" : "false");
 	}
 	free(d);
 	static const char *const states[] = {"idle", "running", "done", "failed"};
@@ -397,17 +404,51 @@ static esp_err_t on_restart(httpd_req_t *req)
 	if (file[0]) {
 		disk_info_t *d = heap_caps_malloc(DISKS_MAX * sizeof(disk_info_t), MALLOC_CAP_SPIRAM);
 		int n = d ? disks_list(d, DISKS_MAX) : 0;
-		bool boots = false, marked = false;
+		bool boots = false, marked = false, mounted = false;
 		for (int i = 0; i < n; i++)
-			if (strcmp(d[i].file, file) == 0) boots = d[i].boots, marked = d[i].marked;
+			if (strcmp(d[i].file, file) == 0) boots = d[i].boots, marked = d[i].marked, mounted = d[i].mounted;
 		free(d);
 		if (!boots) return reply(req, "That disk can't start up the Mac.", NULL);
 		if (marked) return reply(req, "That disk is deleted when your Mac restarts.", NULL);
+		if (!mounted) return reply(req, "That disk isn't mounted. Mount it first.", NULL);
 		if (!disks_set_startup(file)) return reply(req, "The Mini couldn't save that.", NULL);
 	}
 	reply(req, NULL, NULL);
 	xTaskCreatePinnedToCore(restart_task, "restart", 4096, NULL, 5, NULL, 0);
 	return ESP_OK;
+}
+
+/* A disk in the list, and whether the Mac could still start up without it:
+ * it isn't one the Mac starts from, or another mounted disk that stays can */
+static bool look_up(const char *file, disk_info_t *out, bool *spare)
+{
+	disk_info_t *d = heap_caps_malloc(DISKS_MAX * sizeof(disk_info_t), MALLOC_CAP_SPIRAM);
+	int n = d ? disks_list(d, DISKS_MAX) : 0, others = 0;
+	bool found = false;
+	for (int i = 0; i < n; i++) {
+		if (strcmp(d[i].file, file) == 0) found = true, *out = d[i];
+		else others += d[i].boots && d[i].mounted && !d[i].marked;
+	}
+	free(d);
+	if (found) *spare = !out->mounted || !out->boots || others > 0;
+	return found;
+}
+
+static esp_err_t on_mount(httpd_req_t *req)
+{
+	if (!web_auth_gate(req)) return ESP_FAIL;
+	char *body = web_read_body(req, 1024, NULL);
+	char file[96] = "", on[4] = "";
+	if (body) web_form_get(body, "file", file, sizeof(file)), web_form_get(body, "on", on, sizeof(on));
+	free(body);
+	disk_info_t d;
+	bool spare, mount = on[0] == '1';
+	if (!look_up(file, &d, &spare)) return reply(req, "That disk isn't on the SD card.", NULL);
+	if (mount == d.mounted) return reply(req, NULL, NULL);
+	if (mount && d.marked) return reply(req, "That disk is being deleted. Undo Delete first.", NULL);
+	if (!mount && !spare) return reply(req, "That's the only disk that can start up your Mac.", NULL);
+	if (!disks_set_mounted(file, mount)) return reply(req, "The Mini couldn't save that.", NULL);
+	return reply(req, NULL, NULL);
 }
 
 static esp_err_t on_delete(httpd_req_t *req)
@@ -417,20 +458,20 @@ static esp_err_t on_delete(httpd_req_t *req)
 	char file[96] = "", undo[4] = "";
 	if (body) web_form_get(body, "file", file, sizeof(file)), web_form_get(body, "undo", undo, sizeof(undo));
 	free(body);
-	disk_info_t *d = heap_caps_malloc(DISKS_MAX * sizeof(disk_info_t), MALLOC_CAP_SPIRAM);
-	int n = d ? disks_list(d, DISKS_MAX) : 0, others = 0;	/* other disks that can start up, and stay */
-	bool found = false, boots = false;
-	for (int i = 0; i < n; i++) {
-		if (strcmp(d[i].file, file) == 0) found = true, boots = d[i].boots;
-		else others += d[i].boots && !d[i].marked;
-	}
-	free(d);
-	if (!found) return reply(req, "That disk isn't on the SD card.", NULL);
+	disk_info_t d;
+	bool spare;
+	if (!look_up(file, &d, &spare)) return reply(req, "That disk isn't on the SD card.", NULL);
 	if (undo[0] == '1') {
 		if (!disks_mark(file, false)) return reply(req, "The Mini couldn't write to its SD card.", NULL);
 		return reply(req, NULL, NULL);
 	}
-	if (boots && !others) return reply(req, "That's the only disk that can start up your Mac.", NULL);
+	if (!spare) return reply(req, "That's the only disk that can start up your Mac.", NULL);
+	if (!disks_is_open(file)) {	/* the Mac was never given it: nothing to wait for */
+		if (disk_job.state == JOB_RUNNING && strcmp(disk_job.file, file) == 0)
+			return reply(req, "Wait until that disk has finished downloading.", NULL);
+		if (!disks_remove(file)) return reply(req, "The Mini couldn't write to its SD card.", NULL);
+		return reply(req, NULL, NULL);
+	}
 	if (!disks_mark(file, true)) return reply(req, "The Mini couldn't write to its SD card.", NULL);
 	return reply(req, NULL, NULL);
 }
@@ -600,10 +641,11 @@ static void copy_task(void *arg)
 	httpd_req_t *req = arg;
 	char path[300], why[160] = "";
 	snprintf(path, sizeof(path), "%s/%s", BOARD_CARD_DIR, disk_job.file);
-	bool ok = mac_pause();
+	/* A disk the Mac wasn't given at this start can't change under the copy */
+	bool held = disks_is_open(disk_job.file), ok = !held || mac_pause();
 	if (!ok) snprintf(why, sizeof(why), "Your Mac didn't pause, so the copy didn't start. Try again.");
 	extern volatile bool video_hold;
-	if (ok && mac_running()) {
+	if (held && ok && mac_running()) {
 		video_hold = true;	/* the panel is the setup screen's until the copy's done */
 		vTaskDelay(pdMS_TO_TICKS(50));
 		copy_screen(disk_job.name, 0);
@@ -653,7 +695,7 @@ static void copy_task(void *arg)
 			z.len = 0;
 			zp_block(&z, inb, n, at_end);
 			ok = send_out(req, z.out, z.len);
-			if (ok && esp_timer_get_time() - shown_at > 1000000 && mac_running()) {
+			if (ok && held && esp_timer_get_time() - shown_at > 1000000 && mac_running()) {
 				copy_screen(disk_job.name, (int)(disk_job.done * 100 / (disk_job.total ? disk_job.total : 1)));
 				shown_at = esp_timer_get_time();
 			}
@@ -676,11 +718,11 @@ static void copy_task(void *arg)
 	if (f >= 0) close(f);
 	heap_caps_free(inb);
 	free(outb);
-	if (mac_running()) {
+	if (held && mac_running()) {
 		video_show_instead(NULL);
 		setup_screen_done();
 	}
-	mac_resume();
+	if (held) mac_resume();
 	disks_job_finish(ok, why);
 	httpd_req_async_handler_complete(req);
 	vTaskDeleteWithCaps(NULL);
@@ -739,6 +781,7 @@ void disks_web_register(httpd_handle_t server)
 		{.uri = "/disks/link", .method = HTTP_POST, .handler = on_link},
 		{.uri = "/disks/ours", .method = HTTP_POST, .handler = on_ours},
 		{.uri = "/disks/restart", .method = HTTP_POST, .handler = on_restart},
+		{.uri = "/disks/mount", .method = HTTP_POST, .handler = on_mount},
 		{.uri = "/disks/delete", .method = HTTP_POST, .handler = on_delete},
 	};
 	for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) httpd_register_uri_handler(server, &uris[i]);

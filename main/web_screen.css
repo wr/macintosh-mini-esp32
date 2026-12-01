@@ -77,6 +77,8 @@ dialog.about::backdrop{background:rgba(30,30,50,.25)}
 .dr .tag{flex:none}
 /* A disk deleted at the next restart: greyed and struck through, with an amber tag where Startup goes */
 .tag.del{color:#7a5300;background:#fbe8bf}
+/* A disk image on the card that isn't one of the Mac's disks */
+.tag.off{color:var(--muted);background:#e4e4ea}
 .dr.gone .n{color:var(--muted);text-decoration:line-through}
 .dr.gone .dico{opacity:.45}
 .dr .z{display:block;font-size:var(--small);color:var(--muted)}

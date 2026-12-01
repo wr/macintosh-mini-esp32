@@ -3,9 +3,12 @@
  * up the Mac, and bringing new ones in
  *
  * Every disk image in the card's root (.hda, .dsk, .img, .hfv) is one of the
- * Mac's disks, and all of them show up on its desktop. The startup disk goes
- * first in Basilisk II's list, which is the one the Mac starts from: Basilisk
- * II clears the Mac's own startup-disk setting at every start.
+ * Mac's disks and shows up on its desktop, unless the owner has unmounted it
+ * in the Disks window: then it stays on the card and the Mac isn't given it.
+ * The startup disk goes first in Basilisk II's list, which is the one the
+ * Mac starts from: Basilisk II clears the Mac's own startup-disk setting at
+ * every start. Basilisk II takes its disks when it starts, so mounting and
+ * unmounting wait for the Mac's next restart.
  *
  * A disk coming in is checked from its first 2 KB before anything is
  * written: an Apple partition map (most disk images, BlueSCSI's too) or a
@@ -262,10 +265,98 @@ bool disks_set_startup(const char *file)
 	return err == ESP_OK;
 }
 
+/* The disks that aren't mounted: their file names in one NVS string, a
+ * newline after each. A disk is mounted unless it's named here, so one put
+ * on the card by hand is the Mac's, as it always was. */
+#define OFF_SIZE (DISKS_MAX * 80 + 1)
+
+static char *off_read(void)
+{
+	char *list = heap_caps_calloc(1, OFF_SIZE, MALLOC_CAP_SPIRAM);
+	nvs_handle_t h;
+	if (!list || nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return list;
+	size_t len = OFF_SIZE;
+	if (nvs_get_str(h, "off", list, &len) != ESP_OK) list[0] = 0;
+	nvs_close(h);
+	return list;
+}
+
+static bool off_has(const char *list, const char *file)
+{
+	size_t len = strlen(file);
+	for (const char *p = list; p && *p; p = strchr(p, '\n') + 1) {
+		if (strncmp(p, file, len) == 0 && p[len] == '\n') return true;
+		if (!strchr(p, '\n')) break;
+	}
+	return false;
+}
+
+bool disks_set_mounted(const char *file, bool on)
+{
+	char *list = off_read(), *out = heap_caps_calloc(1, OFF_SIZE, MALLOC_CAP_SPIRAM);
+	bool ok = list && out;
+	if (ok && off_has(list, file) == !on) {	/* as it is already */
+		free(list);
+		free(out);
+		return true;
+	}
+	size_t len = strlen(file), used = 0;
+	for (const char *p = list; ok && *p;) {	/* the others, as they were */
+		const char *end = strchr(p, '\n');
+		if (!end) break;
+		size_t n = (size_t)(end - p) + 1;
+		if (!(n == len + 1 && strncmp(p, file, len) == 0)) memcpy(out + used, p, n), used += n;
+		p = end + 1;
+	}
+	if (ok && !on) {
+		if (used + len + 2 > OFF_SIZE) ok = false;
+		else used += (size_t)sprintf(out + used, "%s\n", file);
+	}
+	nvs_handle_t h;
+	if (ok && nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) {
+		esp_err_t err = used ? nvs_set_str(h, "off", out) : nvs_erase_key(h, "off");
+		if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+		if (err == ESP_OK) err = nvs_commit(h);
+		nvs_close(h);
+		ok = err == ESP_OK;
+	} else {
+		ok = false;
+	}
+	free(list);
+	free(out);
+	ESP_LOGI(TAG, "%s %s%s", on ? "mounted" : "unmounted", file, ok ? "" : ": couldn't save that");
+	return ok;
+}
+
+/* What the Mac was given at this start, to tell what a restart would change */
+static char (*given)[80];
+static int n_given;
+static bool given_known;
+
+void disks_given(const char *file)
+{
+	if (!given) given = heap_caps_calloc(DISKS_MAX, sizeof(*given), MALLOC_CAP_SPIRAM);
+	given_known = given != NULL;
+	if (file && given && n_given < DISKS_MAX) strlcpy(given[n_given++], file, sizeof(given[0]));
+}
+
+static bool was_given(const char *file)
+{
+	for (int i = 0; i < n_given; i++)
+		if (strcmp(given[i], file) == 0) return true;
+	return false;
+}
+
+bool disks_is_open(const char *file)
+{
+	return !given_known || was_given(file);
+}
+
 static int order(const void *a, const void *b)
 {
 	const disk_info_t *x = a, *y = b;
 	if (x->startup != y->startup) return x->startup ? -1 : 1;
+	if (x->mounted != y->mounted) return x->mounted ? -1 : 1;
 	if (x->ours != y->ours) return x->ours ? -1 : 1;
 	return strcasecmp(x->name, y->name);
 }
@@ -299,16 +390,27 @@ int disks_list(disk_info_t *out, int max)
 	}
 	closedir(dir);
 
+	char *off = off_read();
+	for (int i = 0; i < n; i++) out[i].mounted = !off || !off_has(off, out[i].file);
+	free(off);
+
 	char want[80];
 	chosen(want, sizeof(want));
 	int pick = -1;
 	for (int i = 0; i < n && pick < 0; i++)
-		if (out[i].boots && strcmp(out[i].file, want) == 0) pick = i;
+		if (out[i].mounted && out[i].boots && strcmp(out[i].file, want) == 0) pick = i;
+	for (int i = 0; i < n && pick < 0; i++)
+		if (out[i].mounted && out[i].boots && out[i].ours) pick = i;
+	for (int i = 0; i < n && pick < 0; i++)
+		if (out[i].mounted && out[i].boots) pick = i;
+	/* None of the Mac's disks can start it up (the one that could was taken
+	 * off the card): one that isn't mounted does, rather than no Mac at all */
 	for (int i = 0; i < n && pick < 0; i++)
 		if (out[i].boots && out[i].ours) pick = i;
 	for (int i = 0; i < n && pick < 0; i++)
 		if (out[i].boots) pick = i;
-	if (pick >= 0) out[pick].startup = true;
+	if (pick >= 0) out[pick].startup = out[pick].mounted = true;
+	for (int i = 0; i < n; i++) out[i].pending = given_known && out[i].mounted != was_given(out[i].file);
 	qsort(out, n, sizeof(*out), order);
 	return n;
 }
@@ -355,6 +457,7 @@ bool disks_remove(const char *file)
 	chosen(want, sizeof(want));
 	if (strcmp(want, file) == 0) disks_set_startup(NULL);
 	bool ok = unlink(path) == 0;
+	if (ok) disks_set_mounted(file, true);	/* another disk of that name starts out mounted */
 	ESP_LOGI(TAG, "%s %s", ok ? "removed" : "couldn't remove", file);
 	return ok;
 }
@@ -997,6 +1100,7 @@ static bool end_in(char *why, size_t why_size)
 		else {
 			strlcpy(disk_job.file, in->file, sizeof(disk_job.file));
 			in->part[0] = 0;
+			disks_set_mounted(in->file, true);	/* a disk that comes in is the Mac's */
 		}
 	}
 	if (ok) in_free();
