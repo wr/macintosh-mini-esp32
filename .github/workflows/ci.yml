@@ -1,0 +1,70 @@
+# On every pull request and every change to main: the tests of the firmware's
+# own logic (tests/), the spacer's tests, and a full build of the firmware.
+#
+# SPDX-License-Identifier: GPL-2.0-or-later
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checks
+        run: tests/check.sh
+      - name: Tests
+        run: tests/run.sh
+
+  spacer:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hardware/p4-spacer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: hardware/p4-spacer/requirements.txt
+      - run: pip install -q -r requirements.txt
+      - name: Tests
+        run: python -m unittest discover -p 'test_*.py' -v
+
+  firmware:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.6
+    env:
+      # Where the build keeps the Mac OS 8.1 disk it takes the setup screen's fonts from
+      MAC_MINI_CACHE: /tmp/mac-mini-cache
+    steps:
+      - name: Host compiler (for the 68k code generator)
+        run: apt-get update -qq && apt-get install -y -qq build-essential >/dev/null
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      # 52 MB from the Internet Archive, which is slow some days: fetched once
+      # for each disk version, not for each build
+      - uses: actions/cache@v4
+        with:
+          path: /tmp/mac-mini-cache
+          key: os8-${{ hashFiles('main/downloads.h') }}
+
+      - name: Build
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py build
