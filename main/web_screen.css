@@ -9,15 +9,16 @@
 #desk.stack #right{width:100%;max-width:440px}
 #right .win{width:100%}
 #right .body{padding:12px}
-.bezel{width:max-content;max-width:100%;margin:0 auto;padding:12px 12px 0;border:1px solid #b0b0ba;border-radius:12px;
-  background:linear-gradient(#f2f2f5,#dbdbe0);box-shadow:inset 0 1px 0 #fff,0 8px 24px rgba(20,20,50,.14),0 1px 3px rgba(20,20,50,.1)}
-.chin{display:flex;align-items:center;justify-content:flex-end;height:26px}
-.chin i{width:40px;height:3px;border-radius:2px;background:#bcbcc5;box-shadow:inset 0 1px 0 rgba(0,0,0,.22),0 1px 0 #fff}
-@media (max-width:700px){.bezel{padding:10px 10px 0;border-radius:10px}}
-@media (pointer:coarse){.chin{height:30px}}
-/* The screen's corners follow the ones Mac OS draws (5 of its pixels; web_screen.js scales --sr),
-   in a thick black border (--bz) whose corners curve around them */
-#shot{--sr:5px;--bz:10px;position:relative;line-height:0;padding:var(--bz);background:#000;border-radius:calc(var(--sr) + var(--bz));box-shadow:0 1px 0 #fff}
+/* A late-90s monitor: a flat platinum case with a raised rim, the screen set into it in a black
+   border (--bz) behind a sunken edge, and a green power light on the chin */
+.bezel{width:max-content;max-width:100%;margin:0 auto;padding:16px 16px 0;border:1px solid #a9a9b0;border-radius:7px;background:#dcdce0;
+  box-shadow:inset 1px 1px 0 #f7f7f9,inset -1px -1px 0 #b9b9c0,0 8px 22px rgba(20,20,50,.16),0 1px 3px rgba(20,20,50,.12)}
+.chin{display:flex;align-items:center;justify-content:flex-end;height:30px;padding:0 4px}
+.chin i{width:12px;height:4px;border-radius:1px;background:linear-gradient(#5be36a,#22b33a);
+  box-shadow:0 0 4px rgba(60,220,90,.55),inset 0 -1px 0 rgba(0,0,0,.2)}
+/* The screen's corners follow the ones Mac OS draws (5 of its pixels; web_screen.js scales --sr) */
+#shot{--sr:5px;--bz:12px;position:relative;line-height:0;padding:var(--bz);background:#000;border-radius:4px;
+  border:3px solid;border-color:#8e8e97 #f6f6f8 #f6f6f8 #8e8e97;box-shadow:0 0 0 1px #c9c9cf}
 #scr{display:block;outline:none;touch-action:auto;border-radius:var(--sr)}
 #mac.using #scr{cursor:none;touch-action:pinch-zoom}
 /* Lost the Mini: the screen dims, the message stays bright above it */
@@ -28,8 +29,8 @@
   border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,.28);pointer-events:none;z-index:2}
 @media (pointer:coarse){#pill{font-size:14px;padding:6px 10px}}
 #pill[hidden]{display:none}
-#shot:fullscreen{display:flex;align-items:center;justify-content:center;padding:0;border-radius:0;box-shadow:none}
-#shot:-webkit-full-screen{display:flex;align-items:center;justify-content:center;width:100%;height:100%;padding:0;border-radius:0;box-shadow:none}
+#shot:fullscreen{display:flex;align-items:center;justify-content:center;padding:0;border:0;border-radius:0;box-shadow:none}
+#shot:-webkit-full-screen{display:flex;align-items:center;justify-content:center;width:100%;height:100%;padding:0;border:0;border-radius:0;box-shadow:none}
 #shot:fullscreen #scr{border-radius:0}
 #shot:-webkit-full-screen #scr{border-radius:0}	/* its own rule: a browser that doesn't know it would drop both */
 .tools{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;padding:12px 0 0}
