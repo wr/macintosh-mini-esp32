@@ -21,7 +21,7 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 if [ ! -f "$OUT/miniz/miniz.c" ]; then
 	echo "downloading miniz"
-	curl -fsSL --retry 3 -o "$OUT/miniz.zip" "$MINIZ_URL"
+	curl -fsSL --retry 5 --retry-all-errors -o "$OUT/miniz.zip" "$MINIZ_URL"
 	if command -v sha256sum >/dev/null; then got="$(sha256sum "$OUT/miniz.zip")"; else got="$(shasum -a 256 "$OUT/miniz.zip")"; fi
 	[ "${got%% *}" = "$MINIZ_SHA256" ] || { echo "miniz.zip isn't the file expected" >&2; exit 1; }
 	mkdir -p "$OUT/miniz"

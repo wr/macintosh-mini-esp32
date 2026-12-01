@@ -23,6 +23,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Checks
         run: tests/check.sh
+      # The unzipper the tests are built with: fetched once, not for each run
+      - uses: actions/cache@v4
+        with:
+          path: build/tests/miniz
+          key: miniz-${{ hashFiles('tests/run.sh') }}
       - name: Tests
         run: tests/run.sh
 
