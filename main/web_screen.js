@@ -145,6 +145,7 @@
   // closes the connection, so silence is how the page knows it's gone
   var heard = 0;
   function connect() {
+    if (ws || document.hidden) return;
     ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/screen");
     ws.binaryType = "arraybuffer";
     heard = performance.now();
@@ -177,6 +178,19 @@
   }
   // 10 s, not less: a settings page fetching a chime holds up the server meanwhile
   setInterval(function () { if (ws && performance.now() - heard > 10000) lost(); }, 1000);
+
+  // A page out of sight (another tab, a phone asleep) lets go of the screen at
+  // once, before a phone stops it, so it doesn't keep one of the Mini's few
+  // connections; back in sight, it picks it up again, and the Mac too if it was
+  // using it
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) { connect(); return; }
+    if (!ws) return;
+    ws.onclose = ws.onmessage = null;
+    try { ws.close(); } catch (e) {}
+    ws = null;
+    using = false; mac.classList.remove("using"); cmdUp();
+  });
 
   function take() { send("use"); }
 
