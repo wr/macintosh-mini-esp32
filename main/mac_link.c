@@ -14,6 +14,7 @@
 #include "net.h"
 #include "settings.h"
 #include "setup.h"
+#include "web_auth.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -27,7 +28,7 @@
 static const char *TAG = "mac_link";
 
 /* Changes from Mac OS not saved yet */
-enum { CHANGED_CHIME = 1, CHANGED_DIM = 2, CHANGED_TIMES = 4, CHANGED_LEVEL = 8, CHANGED_TZ = 16, CHANGED_NAME = 32 };
+enum { CHANGED_CHIME = 1, CHANGED_DIM = 2, CHANGED_TIMES = 4, CHANGED_LEVEL = 8, CHANGED_TZ = 16, CHANGED_NAME = 32, CHANGED_PASSWORD = 64 };
 
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 static mac_link_state_t state = {.battery = -1, .tz = -1};	/* under lock */
@@ -79,6 +80,7 @@ static void refresh(void)
 	s.tz_has_place = settings_tz_has_place(set.tz_name);
 	settings_sun_times(set.tz_name, &s.sunset, &s.sunrise);
 	strlcpy(s.hostname, set.hostname, sizeof(s.hostname));
+	s.web_password = web_auth_on();
 	taskENTER_CRITICAL(&lock);
 	/* A change that arrived meanwhile shows until it's saved */
 	if (changed & CHANGED_CHIME) s.chime = state.chime;
@@ -87,6 +89,7 @@ static void refresh(void)
 	if (changed & CHANGED_LEVEL) s.dim_level = state.dim_level;
 	if (changed & CHANGED_TZ) s.tz = state.tz, s.tz_has_place = state.tz_has_place;
 	if (changed & CHANGED_NAME) strlcpy(s.hostname, state.hostname, sizeof(s.hostname));
+	if (changed & CHANGED_PASSWORD) s.web_password = state.web_password;
 	state = s;
 	taskEXIT_CRITICAL(&lock);
 }
@@ -98,6 +101,16 @@ static void save_changes(void)
 	mac_link_state_t want = state;
 	taskEXIT_CRITICAL(&lock);
 	if (!what) return;
+	if (what & CHANGED_PASSWORD) {
+		ESP_LOGI(TAG, "the web pages' password turned off from Mac OS");
+		web_auth_set(NULL);
+	}
+	if (what == CHANGED_PASSWORD) {	/* it isn't one of the settings: nothing else to save */
+		taskENTER_CRITICAL(&lock);
+		if (changes == seen) changed = 0;
+		taskEXIT_CRITICAL(&lock);
+		return;
+	}
 	settings_t s;
 	settings_load(&s);
 	/* Never-saved settings showed dimming off (the dimmer ignores them): saving
@@ -198,6 +211,11 @@ void mac_link_set_tz(int tz)
 	if (!settings_tz_name(tz)) return;
 	bool place = settings_tz_has_place(settings_tz_name(tz));
 	CHANGE(CHANGED_TZ, (state.tz = tz, state.tz_has_place = place));
+}
+
+void mac_link_web_password_off(void)
+{
+	CHANGE(CHANGED_PASSWORD, state.web_password = false);
 }
 
 bool mac_link_set_name(const char *typed)

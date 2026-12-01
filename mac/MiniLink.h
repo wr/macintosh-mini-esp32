@@ -63,6 +63,11 @@
  *        underscores, or a hyphen at either end): then nothing changes. The
  *        Mini cleans it as its settings page does ("Kitchen Mac" is
  *        kitchen-mac); ask 'MN' for the name it took.
+ *   'MW' the Mini's web page: flags (word: 1 it asks for a password). 2 bytes.
+ *        A Mini from before, and the Pi build, reply with length 0.
+ *   'Mw' turn the web page's password off: p0 0. Replies 0, or -50 (paramErr)
+ *        for anything else. A password is only ever set on the page itself;
+ *        this is the way back in when it's forgotten.
  *
  * Mini software already out there keeps sending these, so a new Mini answers
  * all of them the same way; new things are only ever added. On a Mac that
@@ -92,6 +97,8 @@ enum {
 	kRestartingCall = 0x4D72,	/* 'Mr' */
 	kNameCall = 0x4D4E,	/* 'MN' */
 	kSetNameCall = 0x4D6E,	/* 'Mn' */
+	kWebCall = 0x4D57,	/* 'MW' */
+	kSetWebCall = 0x4D77,	/* 'Mw' */
 	kLinkVersion = 1,
 
 	kHasBattery = 1,
@@ -101,6 +108,7 @@ enum {
 	kSunKnown = 32,
 	kRestartAsked = 64,	/* in 'MS' flags */
 	kCanRestart = 1,	/* 'MS' p0 */
+	kWebPassword = 1,	/* in 'MW' flags */
 	kMemoryUnit = 16,	/* 'MS' p1 and p2 count 1 << 16 bytes */
 
 	kSunset = 24 * 60,

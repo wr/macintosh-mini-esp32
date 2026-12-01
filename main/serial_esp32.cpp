@@ -43,6 +43,8 @@ enum {
 	kRestarting = 0x4D72,	/* 'Mr' */
 	kName = 0x4D4E,	/* 'MN' */
 	kSetName = 0x4D6E,	/* 'Mn' */
+	kWeb = 0x4D57,	/* 'MW' */
+	kSetWeb = 0x4D77,	/* 'Mw' */
 	kNameSize = 34,
 	kVersion = 1,
 	kRequestSize = 10,
@@ -154,6 +156,11 @@ static int status_block(int code, uint8 *p)
 		put_pstr(p, s.hostname, 32);
 		return kNameSize;
 	}
+	if (code == kWeb) {
+		mac_link_get(&s);
+		put16(p, s.web_password ? 1 : 0);
+		return 2;
+	}
 	if (code == kZones) {
 		int count = settings_tz_count(), at = 2;
 		for (int i = 0; i < count && at + 256 <= kReplyMax - 6; i++) at += put_pstr(p + at, settings_tz_name(i), 255);
@@ -197,6 +204,10 @@ static int set(int code, int v, int v2, int v3)
 	switch (code) {
 	case kSetName:
 		return set_name(v, v2, v3);
+	case kSetWeb:
+		if (v != 0) return paramErr;	/* only off: a password is set on the page itself */
+		mac_link_web_password_off();
+		return 0;
 	case kSetChime:
 		if (v < 0 || v > mac_link_chime_count()) return paramErr;
 		mac_link_set_chime(v);

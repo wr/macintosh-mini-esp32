@@ -179,6 +179,9 @@
     using = false; mac.classList.remove("using"); cmdUp();
     shot.classList.add("lost");
     show(LOST);
+    // Closed because the password changed? This answer says so, and the page
+    // goes to sign in (web_settings.js)
+    fetch("/about.json", { cache: "no-store" }).catch(function () {});
     setTimeout(connect, 2000);
   }
   // 10 s, not less: a settings page fetching a chime holds up the server meanwhile

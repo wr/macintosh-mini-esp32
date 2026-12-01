@@ -3,7 +3,8 @@
  *
  * The Mini's settings in Mac OS: its name, startup chime, time zone, brightness
  * and night dimming, laid out as the settings page lays them out: rows with the
- * label on the left, then a box headed by its Dim at night checkbox. It's an application
+ * label on the left, then a box headed by its Dim at night checkbox, then the
+ * web page's password, which it can turn off (not set). It's an application
  * control panel (file type APPC, like Mac OS 8's Appearance and Monitors &
  * Sound) for the Control Panels folder; Maclock Status's menu opens it.
  *
@@ -59,11 +60,13 @@ enum {
 	kInactive = 255,
 
 	kWidth = 400,
-	kHeight = 314,
+	kHeight = 364,
 	kLabel = 22,	/* the rows' labels */
 	kRight = 376,	/* the rows' controls end here */
 	kNameMax = 32,	/* the longest name the Mini takes */
 	kNameAlert = 200,	/* the name it can't take */
+	kPassAlert = 201,	/* turn the web page's password off? */
+	kPassBase = 289,	/* the password row's baseline */
 	kIBeam = 1,	/* iBeamCursor */
 	kGeneva = 3,
 	kPollTicks = 60,
@@ -108,7 +111,13 @@ static MiniSettings gSet;
 static unsigned long gLastPoll;
 
 static ControlHandle gChime, gPlay, gZone, gBright, gDim, gFrom, gUntil, gLevel;
-static ControlHandle gGroups[2];
+static ControlHandle gGroups[3];
+
+/* The web page's password: gPassKnown when the Mini answers 'MW' (one from
+ * before doesn't, nor the Pi build); gPassOn when the page asks for one */
+static ControlHandle gPassOff;
+static Boolean gPassKnown, gPassOn;
+static Rect gPassState;	/* "On" or "Off", left of the button */
 
 /* The name: a TextEdit field in a Platinum box. gNameKnown when the Mini answers
  * 'MN' (one from before doesn't); gNameNow is its name as last read. */
@@ -663,6 +672,48 @@ static void EditName(short item)
 	NameBack(false);
 }
 
+/* ---------------------------------------------------------------- the web page's password */
+
+static Boolean PassLive(void)
+{
+	return gActive && gHaveState && gPassKnown;
+}
+
+static void DrawPass(Boolean erase)
+{
+	const unsigned char *s = gPassOn ? "\pOn" : "\pOff";
+	Boolean on = PassLive();
+	if (erase) EraseRect(&gPassState);
+	UseFont(0, 12, on);
+	DrawWords("\pWeb page password", kLabel, kPassBase, on);
+	if (gPassKnown) DrawWords(s, gPassState.right - StringWidth(s), kPassBase, on);
+	UseFont(0, 12, true);
+}
+
+static Boolean ReadPass(void)
+{
+	short flags = 0;
+	unsigned short n = 0;
+	Boolean known = LinkStatus(kWebCall, &flags, sizeof(flags), &n) == noErr && n >= 2;
+	Boolean is = known && (flags & kWebPassword);
+	Boolean changed = known != gPassKnown || is != gPassOn;
+	gPassKnown = known;
+	gPassOn = is;
+	return changed;
+}
+
+/* The button: asks first, since a password can't be set again from here */
+static void TurnPassOff(void)
+{
+	if (CautionAlert(kPassAlert, NULL) != 1) return;
+	if (LinkControl(kSetWebCall, 0) != noErr) {
+		SysBeep(10);
+		return;
+	}
+	gPassOn = false;
+	DrawPass(true);
+}
+
 static void DrawWindow(void)
 {
 	Boolean on = gActive && gHaveState;
@@ -685,6 +736,7 @@ static void DrawWindow(void)
 	}
 	DrawNameBox();
 	DrawDimLabels(false);
+	DrawPass(false);
 	DrawFooter();
 	UseFont(0, 12, true);
 }
@@ -711,7 +763,9 @@ static void UpdateEnables(Boolean draw)
 	Enable(gFrom, dim, draw);
 	Enable(gUntil, dim, draw);
 	Enable(gLevel, dim, draw);
+	Enable(gPassOff, PassLive() && gPassOn, draw);
 	Enable(gGroups[0], gActive, false);	/* drawing it would cover what's inside; gGroups[1] is gDim */
+	Enable(gGroups[2], gActive, false);
 	if (!NameLive() && gNameFocus) {	/* can't be edited now: the Mini's name back */
 		Focus(false);
 		ShowName(gNameNow);
@@ -862,11 +916,18 @@ static void MakeWindow(void)
 	SetControlMinimum(gLevel, 0);
 	SetRect(&gDimHint, kLabel, 232, 380, 244);
 
+	/* The third box, one row: Web page password, On or Off, Turn Off */
+	SetRect(&r, kRight - 80, kPassBase - 17, kRight, kPassBase + 3);
+	gPassOff = NewControl(gWin, &r, "\pTurn Off", true, 0, 0, 1, kPushButtonProc, 0);
+	SetRect(&gPassState, kRight - 80 - 10 - 40, kPassBase - fi.ascent, kRight - 80 - 10, kPassBase + fi.descent);
+
 	SetRect(&r, 10, 8, kWidth - 10, 141);
 	gGroups[0] = NewControl(gWin, &r, "\p", true, 0, 0, 1, kGroupBoxProc, 0);
 	SetRect(&r, 10, 154, kWidth - 10, 253);
 	gDim = gGroups[1] = NewControl(gWin, &r, "\pDim at night", true, 0, 0, 1, kGroupBoxCheckProc, 0);
-	SetRect(&gFooter, 12, 262, kWidth - 12, kHeight - 4);
+	SetRect(&r, 10, 266, kWidth - 10, 303);
+	gGroups[2] = NewControl(gWin, &r, "\p", true, 0, 0, 1, kGroupBoxProc, 0);
+	SetRect(&gFooter, 12, 312, kWidth - 12, kHeight - 4);
 
 	UpdateEnables(false);
 	ShowWindow(gWin);
@@ -982,6 +1043,8 @@ static void Click(Point where)
 		}
 	} else if (c == gPlay) {
 		LinkControl(kPlayChimeCall, gSet.chime);
+	} else if (c == gPassOff) {
+		TurnPassOff();
 	} else if (c == gDim) {
 		SetControlValue(c, !v);
 		gSet.flags ^= kDimOn;
@@ -1033,6 +1096,7 @@ static Boolean Poll(void)
 		ReadName();
 		if (knew != gNameKnown) InvalRect(&gWin->portRect);	/* the row greys or comes back */
 	}
+	if (ReadPass()) DrawPass(true);	/* set, or turned off, on the page meanwhile */
 	ShowSettings();
 	UpdateEnables(true);
 	if (footer) DrawFooter();

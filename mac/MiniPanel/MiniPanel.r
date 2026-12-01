@@ -66,6 +66,21 @@ resource 'DITL' (200) {
 	}
 };
 
+/* Turning the web page's password off */
+resource 'ALRT' (201) {
+	{0, 0, 104, 360}, 201,
+	{OK, visible, sound1; OK, visible, sound1; OK, visible, sound1; OK, visible, sound1},
+	alertPositionParentWindowScreen
+};
+
+resource 'DITL' (201) {
+	{
+		{72, 266, 92, 346}, Button { enabled, "Turn Off" };
+		{72, 184, 92, 252}, Button { enabled, "Cancel" };
+		{12, 74, 62, 346}, StaticText { disabled, "Turn off the password for the Mini's web page? To set one again, use Settings on that page." };
+	}
+};
+
 /* The pop-up menus; their items are added when the panel opens */
 resource 'MENU' (131) { 131, textMenuProc, allEnabled, enabled, "Chime", {} };
 resource 'MENU' (132) { 132, textMenuProc, allEnabled, enabled, "From", {} };

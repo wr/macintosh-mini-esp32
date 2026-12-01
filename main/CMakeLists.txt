@@ -48,6 +48,7 @@ set(OURS
     web_screen.c
     disks.c
     disks_web.c
+    web_auth.c
     clip_esp32.cpp
     slirp_port/stubs.c)
 
