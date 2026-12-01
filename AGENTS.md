@@ -41,9 +41,10 @@ main/main_esp32.cpp      start-up, Mac RAM and ROM, interrupts, 60 Hz tick, 68k 
 main/video_esp32.cpp     Mac frame buffer -> RGB565, rotated into the portrait panel
 main/audio_esp32.cpp     Mac sound and the startup chime
 main/sys_esp32.cpp       disk images on the card
-main/disks.c             the Mac's disks: every disk image on the card, the startup disk, a disk
-                         coming in (upload, link or Mac OS 8.1), checked before it's written
-main/disks_web.c         the Disks window's requests (/disks...): list, add, copy out, remove
+main/disks.c             the Mac's disks: every disk image on the card, which are mounted, the
+                         startup disk, a disk coming in (upload, link or Mac OS 8.1), checked
+                         before it's written
+main/disks_web.c         the Disks window's requests (/disks...): list, add, mount, copy out, remove
 main/web_disks.js        the Disks window on the settings page, and adding a disk during setup
 main/mac_pause.h         holding the Mac still while its disks are copied or changed
 main/prefs_esp32.cpp     settings file on the card (Basilisk II prefs format), defaults
@@ -120,7 +121,13 @@ hardware/p4-spacer/      printed post that stops the interposer tipping toward t
   front; from another application the Finder's restart stalls after the first save prompt. At the
   Mac's reset that follows (`ether_reset`) the Mini restarts itself. Without Maclock Status, with
   no answer in 10 s, or pressed again while Mac OS restarts, Restart restarts at once.
-- Deleting a disk in the Disks window only marks it, because Mac OS has the disk open: a file of
+- Every disk image on the card is one of the Mac's disks unless the owner unmounts it in the Disks
+  window (as on the Pi build): NVS keeps the names of the unmounted ones, so a disk put on the card
+  by hand or added in the window starts out mounted. Basilisk II takes its disks when it starts, so
+  a disk added, mounted or unmounted waits for a restart; `disks.c` remembers what the Mac was given
+  at this start, and the window tags what differs "Restart required". A disk the Mac wasn't given
+  is deleted at once, and copied out without pausing the Mac.
+- Deleting a disk the Mac was given only marks it, because Mac OS has the disk open: a file of
   the same name in the card's `.delete` folder, holding the disk's size. Marked disks are deleted
   at the next start, before the web pages and Basilisk II start; a disk whose size no longer
   matches its mark stays. While one is marked, Special > Restart in Mac OS restarts the Mini too.

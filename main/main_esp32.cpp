@@ -291,8 +291,8 @@ static bool find_on_card(const char *const *suffixes, char *path, size_t size)
 	return found;
 }
 
-/* Every disk on the card, the startup disk first: the Mac starts from the
- * first one that can (Basilisk II clears its own startup-disk setting). A
+/* Every mounted disk on the card, the startup disk first: the Mac starts from
+ * the first one that can (Basilisk II clears its own startup-disk setting). A
  * prefs file on the card that names disks keeps them. Disks deleted in the
  * Disks window go first, before the Mac has them open. */
 extern "C" void disks_add_prefs(void)
@@ -302,9 +302,12 @@ extern "C" void disks_add_prefs(void)
 	disk_info_t *d = (disk_info_t *)heap_caps_malloc(DISKS_MAX * sizeof(disk_info_t), MALLOC_CAP_SPIRAM);
 	int n = d ? disks_list(d, DISKS_MAX) : 0;
 	char path[300];
+	disks_given(NULL);
 	for (int i = 0; i < n; i++) {
+		if (!d[i].mounted) continue;
 		snprintf(path, sizeof(path), "%s/%s", BOARD_CARD_DIR, d[i].file);
 		PrefsAddString("disk", path);
+		disks_given(d[i].file);
 		ESP_LOGI(TAG, "%s%s", d[i].startup ? "startup disk: " : "disk: ", path);
 	}
 	free(d);
