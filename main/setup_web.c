@@ -637,11 +637,25 @@ static esp_err_t on_play(httpd_req_t *req)
 	return httpd_resp_sendstr(req, why[0] ? why : "ok");
 }
 
+/* Connections for browsers: each page's screen, and the connections browsers
+ * keep open for what they load next. The server needs 3 more of lwIP's sockets
+ * (one to listen on, two for its own messages); the rest are kept for the Mac's
+ * network, downloads and updates. When browsers want more, the server closes
+ * the connection used longest ago; a page's screen counts as used each time it
+ * gets something, at least every 2 s (web_screen.c), so idle ones go first.
+ * With lwIP's default 10 the server's 7 + 3 left none for anything else, so the
+ * Mac's AppleTalk socket alone made the pages stop loading when a few were open. */
+#define WEB_CONNECTIONS 16
+#if CONFIG_LWIP_MAX_SOCKETS < WEB_CONNECTIONS + 16
+#error "sdkconfig is older than sdkconfig.defaults: delete sdkconfig and build again"
+#endif
+
 void setup_web_start(void)
 {
 	static httpd_handle_t server;
 	if (server) return;
 	httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+	cfg.max_open_sockets = WEB_CONNECTIONS;
 	cfg.stack_size = 16384;	/* handlers make HTTPS requests (ROM links, chimes) */
 	cfg.uri_match_fn = httpd_uri_match_wildcard;
 	cfg.max_uri_handlers = 12;
