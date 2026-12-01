@@ -41,6 +41,7 @@ main/video_esp32.cpp     Mac frame buffer -> RGB565, rotated into the portrait p
 main/audio_esp32.cpp     Mac sound and the startup chime
 main/sys_esp32.cpp       disk images on the card
 main/prefs_esp32.cpp     settings file on the card (Basilisk II prefs format), defaults
+main/timer_esp32.cpp     the Mac's clocks, and the 68k's rest while Mac OS is idle (mac_busy.h)
 main/control.cpp         USB control link: screenshots, mouse, keys
 main/board_*.c           the NANO's screen port, card slot, codec, dial and buttons
 main/net.c               Wi-Fi through the C5, setup hotspot, clock, C5 firmware update
@@ -85,6 +86,9 @@ docs/wiring.md           screen wiring
   buffer are in PSRAM. The 256 KB bank table stays in on-chip RAM; the 256 KB opcode table is moved
   to PSRAM from `sysdeps.h` because both don't fit.
 - Core 1 runs only the 68k. Core 0 runs the tick, video, sound and control tasks.
+- When Mac OS is idle (upstream's SynchIdleTime patch, pref `idlewait`) the 68k sleeps until the
+  Mac's next interrupt. Anything that should wake the Mac sets its interrupt flag before calling
+  `TriggerInterrupt()`. `mac_busy_percent()` is the share of the last few seconds it was awake.
 - Screen: the panel's DMA reads the PSRAM frame buffer directly. Bounce buffers drifted for good
   when a refill was missed during a flash write, and cost CPU.
 - Screen: when PSRAM can't keep up, the panel runs dry (an underrun) and the picture rolls for good.
