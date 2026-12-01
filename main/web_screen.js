@@ -10,6 +10,7 @@
   var cx = cv.getContext("2d");
   var W = 640, H = 480, img = cx.createImageData(W, H), pal = new Uint8Array(768);
   var ws = null, using = false, cmdOn = false, ctl = false, leaving = false, queue = Promise.resolve();
+  var ownScreen = false;
   // Using the Mac carries over a reload of this tab (saving the settings reloads it)
   var wanted = false;
   try { wanted = sessionStorage.getItem("using") === "1"; } catch (e) {}
@@ -70,19 +71,29 @@
       W = w; H = h; cv.width = W; cv.height = H; img = cx.createImageData(W, H); fit();
     }
     if (flags & 1) { pal.set(d.subarray(o, o + 768)); o += 768; }
+    // The Mini's own screen (the Mac is paused for a disk copy): nothing to click
+    var own = !!(flags & 2);
+    if (own !== ownScreen) { ownScreen = own; if (own) show(""); else if (!using) show(WATCH); }
     var runs = [];
     for (i = 0; i < n; i++, o += 4) runs.push([v.getUint16(o, true), v.getUint16(o + 2, true)]);
     var top = H, bottom = -1;
     for (i = 0; i < n; i++) {
       var y0 = runs[i][0], c = runs[i][1];
       top = Math.min(top, y0); bottom = Math.max(bottom, y0 + c - 1);
-      for (y = y0; y < y0 + c; y++, o += rb) row(d, o, bits, y * W * 4);
+      for (y = y0; y < y0 + c; y++, o += rb) row(d, o, flags & 2 ? 565 : bits, y * W * 4);
     }
     if (bottom >= top) cx.putImageData(img, 0, 0, 0, top, W, bottom - top + 1);
   }
 
   function row(d, o, bits, p) {
     var px = img.data, x, c, k;
+    if (bits === 565) {	// the Mini's own picture: little-endian RRRRRGGGGGGBBBBB
+      for (x = 0; x < W; x++, o += 2, p += 4) {
+        c = d[o] | d[o + 1] << 8;
+        px[p] = (c >> 11) * 8.23; px[p + 1] = (c >> 5 & 63) * 4.05; px[p + 2] = (c & 31) * 8.23; px[p + 3] = 255;
+      }
+      return;
+    }
     if (bits === 16) {	// big-endian 0RRRRRGGGGGBBBBB
       for (x = 0; x < W; x++, o += 2, p += 4) {
         c = d[o] << 8 | d[o + 1];
@@ -116,7 +127,7 @@
       if (s === "taken") want(false);
       cmdUp();
       mods = { 225: false, 226: false, 224: false };
-      show(s === "taken" ? TAKEN : WATCH);
+      show(ownScreen ? "" : s === "taken" ? TAKEN : WATCH);
     }
   }
 

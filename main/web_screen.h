@@ -24,6 +24,7 @@ bool web_screen_ready(void);	/* the Mac's screen exists: show it on the settings
 
 typedef struct {
 	int w, h, bits, row_bytes;
+	bool rgb565;			/* 16 bits as RGB565, little-endian (a picture of the Mini's own) */
 	const uint8_t *pixels;		/* the screen as last drawn on the panel, Mac format */
 	const uint8_t *palette;		/* 256 RGB triples */
 	uint32_t palette_version;	/* changes whenever the palette does */
@@ -31,6 +32,7 @@ typedef struct {
 
 bool video_web_frame(web_screen_frame_t *f);	/* false before the Mac's screen exists */
 void video_web_take_rows(uint32_t rows[WEB_SCREEN_ROW_WORDS]);	/* rows drawn since the last call */
+void video_show_instead(const uint16_t *rgb565);	/* while the Mac is paused; NULL: the Mac's screen */
 
 #ifdef __cplusplus
 }

@@ -14,6 +14,7 @@
  */
 #include "setup.h"
 #include "board.h"
+#include "disks.h"
 #include "downloads.h"
 #include "net.h"
 #include "settings.h"
@@ -66,13 +67,16 @@ static bool is_rom(const char *name, off_t size)
 	return (strcasecmp(name, "ROM") == 0 || has_suffix(name, ".rom")) && (size == 512 * 1024 || size == 1024 * 1024);
 }
 
-static bool is_disk(const char *name, off_t size)
-{
-	return (has_suffix(name, ".hda") || has_suffix(name, ".dsk") || has_suffix(name, ".img")) && size >= 20 * 1024 * 1024;
-}
-
 bool setup_rom_present(void) { return board_card_state() == CARD_OK && card_has(is_rom); }
-static bool disk_present(void) { return board_card_state() == CARD_OK && card_has(is_disk); }
+static bool disk_present(void) { return board_card_state() == CARD_OK && disks_any_bootable(); }
+
+/* The owner's own disk, not in yet: the setup page asks for it, unless it's
+ * downloading from a link in the background */
+bool setup_own_disk_needed(void)
+{
+	return setup_state.disk_choice == SETUP_DISK_OWN && !setup_state.disk_ok &&
+	       !(disk_job.state == JOB_RUNNING && disk_job.kind == JOB_LINK);
+}
 
 /* ---------------------------------------------------------------- asking for setup next time */
 
@@ -118,10 +122,12 @@ void setup_wait_for_card(void)
 
 /* ---------------------------------------------------------------- Mac OS 8.1 */
 
+/* Once the owner has picked Mac OS 8.1 */
 static void disk_task(void *arg)
 {
 	for (;;) {
-		if (board_card_state() == CARD_OK && net_connected()) {
+		if (setup_state.disk_ok) break;
+		if (setup_state.disk_choice == SETUP_DISK_OURS && board_card_state() == CARD_OK && net_connected()) {
 			setup_state.disk_busy = true;
 			setup_state.disk_error[0] = 0;
 			ESP_LOGI(TAG, "downloading Mac OS 8.1");
@@ -144,7 +150,7 @@ static void disk_task(void *arg)
 
 /* ---------------------------------------------------------------- the screen */
 
-static char wifi_qr_text[80], url_text[40], addr_text[40], text_buf[256], clock_text[12];
+static char wifi_qr_text[80], url_text[40], addr_text[40], text_buf[256], clock_text[12], label_buf[120], status_buf[120];
 
 static void wifi_qr(const char *ssid)
 {
@@ -152,8 +158,7 @@ static void wifi_qr(const char *ssid)
 	snprintf(wifi_qr_text, sizeof(wifi_qr_text), "WIFI:T:nopass;S:%s;;", ssid);
 }
 
-/* What every screen shares: no bars yet, the SD card on the desktop, the clock once it's known */
-static void screen_start(setup_screen_t *s)
+void setup_screen_base(setup_screen_t *s)
 {
 	memset(s, 0, sizeof(*s));
 	s->download = SETUP_NONE;
@@ -169,11 +174,24 @@ static void screen_start(setup_screen_t *s)
 	}
 }
 
-/* Mac OS 8.1 downloading in the background, shown at the window's bottom left */
-static int download_bar(void)
+static int job_percent(void)
 {
-	if (setup_state.disk_ok || !setup_state.disk_busy) return SETUP_NONE;
-	return disk_progress;	/* -1 until the size is known */
+	return disk_job.total ? (int)(disk_job.done * 100 / disk_job.total) : -1;
+}
+
+/* A disk coming in, in the background: at the window's bottom left */
+static void download_bar(setup_screen_t *s)
+{
+	if (setup_state.disk_ok) return;
+	if (setup_state.disk_choice == SETUP_DISK_OURS && setup_state.disk_busy) {
+		s->download = disk_progress;	/* -1 until the size is known */
+	} else if (setup_state.disk_choice == SETUP_DISK_OWN && disk_job.state == JOB_RUNNING &&
+	           (disk_job.kind == JOB_UPLOAD || disk_job.kind == JOB_LINK)) {
+		snprintf(label_buf, sizeof(label_buf), "%s “%s”…", disk_job.kind == JOB_UPLOAD ? "Receiving" : "Downloading",
+		         disk_job.name);
+		s->download_label = label_buf;
+		s->download = job_percent();
+	}
 }
 
 static void page_box(setup_screen_t *s, const char *title)
@@ -181,14 +199,14 @@ static void page_box(setup_screen_t *s, const char *title)
 	s->group = title;
 	s->qr = url_text;
 	s->rows[0].label = "Address:", s->rows[0].value = addr_text, s->rows[0].field = true;
-	s->download = download_bar();
+	download_bar(s);
 }
 
 /* Fill s for the current state. Returns false when setup is finished. */
 static bool screen_for(setup_screen_t *s, const char *hotspot_name, bool just_joined)
 {
 	(void)just_joined;
-	screen_start(s);
+	setup_screen_base(s);
 	const char *ip = net_ip();
 	if (ip) {
 		snprintf(url_text, sizeof(url_text), "http://%s/", ip);
@@ -231,6 +249,22 @@ static bool screen_for(setup_screen_t *s, const char *hotspot_name, bool just_jo
 		page_box(s, "Setup Page");
 		return true;
 	}
+	if (!setup_state.disk_ok && setup_state.disk_choice == SETUP_DISK_UNCHOSEN) {
+		s->icon = "disk";
+		s->title = "Choose a Disk";
+		s->text = "On a phone or computer, scan the code or open this address.";
+		page_box(s, "Setup Page");
+		s->note = "Pick Mac OS 8.1, or bring your own disk image.";
+		return true;
+	}
+	if (setup_own_disk_needed()) {
+		s->icon = "disk";
+		s->title = "Add Your Disk";
+		s->text = "On a phone or computer, scan the code or open this address.";
+		page_box(s, "Setup Page");
+		s->note = "Upload a disk image, or paste a link to one.";
+		return true;
+	}
 	if (!setup_state.rom_ok) {
 		s->icon = "rom";
 		s->title = "Add a ROM";
@@ -244,6 +278,17 @@ static bool screen_for(setup_screen_t *s, const char *hotspot_name, bool just_jo
 		s->title = "Choose Settings";
 		s->text = "Pick a startup chime and time zone on your phone, or open this address on a computer.";
 		page_box(s, "Settings Page");
+		return true;
+	}
+	if (!setup_state.disk_ok && setup_state.disk_choice == SETUP_DISK_OWN) {
+		/* a link still downloading; anything else is on the setup page */
+		s->icon = "disk";
+		s->title = "Install Your Disk";
+		s->text = "Copying your disk to the SD card. The Mac starts up when it's done.";
+		s->from = disk_job.name;
+		snprintf(status_buf, sizeof(status_buf), "Downloading “%s”…", disk_job.name);
+		s->status = status_buf;
+		s->install = job_percent();
 		return true;
 	}
 	s->icon = "cd";
@@ -314,6 +359,7 @@ void setup_run(bool forced)
 {
 	memset(&setup_state, 0, sizeof(setup_state));
 	card_state_t card = board_card_state();
+	disks_clean_up();
 	setup_state.rom_ok = setup_rom_present();
 	setup_state.disk_ok = disk_present();
 	bool need_wifi = forced || !net_has_saved_network();
@@ -330,7 +376,7 @@ void setup_run(bool forced)
 	char hotspot_name[33];
 	net_hotspot_name(hotspot_name, sizeof(hotspot_name));
 	setup_screen_t s;
-	screen_start(&s);
+	setup_screen_base(&s);
 	s.icon = "wifi", s.title = "Connect to Wi-Fi", s.text = "One moment…";
 	setup_screen_show(&s);
 	if (!net_wait_ready(15000)) ESP_LOGE(TAG, "no radio: setup can't go on");
@@ -382,6 +428,10 @@ void setup_run(bool forced)
 			setup_state.hotspot = false;
 		}
 		setup_state.rom_ok = setup_rom_present();
+		/* The owner's disk from a link, in */
+		if (!setup_state.disk_ok && setup_state.disk_choice == SETUP_DISK_OWN && disk_job.state == JOB_DONE &&
+		    disk_job.kind == JOB_LINK && disks_any_bootable())
+			setup_state.disk_ok = true;
 
 		bool more = screen_for(&s, hotspot_name, just_joined);
 		if (first || !same_screen(&s, &shown.s)) {

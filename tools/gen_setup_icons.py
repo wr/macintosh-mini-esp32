@@ -6,11 +6,14 @@
 The icons are drawn for this project in the style of Mac OS 8.1's: 32x32,
 light from the top left, a black outline, shading inside. Colours are panel
 levels, 0-7 a channel (the panel shows the top 3 bits of each). No libraries
-needed.
+needed. The disk icon is Basilisk II's own (DiskIcon in its disk.cpp, read
+from third_party/macemu): the one the Mac shows for every disk on the Mini.
 
 SPDX-License-Identifier: GPL-2.0-or-later
 """
 import math
+import os
+import re
 
 CLEAR = None
 
@@ -272,8 +275,23 @@ def small_mac():
     return from_rows(rows, cmap, w=16)
 
 
+# ---------------------------------------------------------------- a disk: Basilisk II's drive icon, 1 bit,
+# what the Mac shows for its disks on the Mini (GPL-2.0-or-later, like this project)
+def disk():
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "third_party", "macemu", "BasiliskII", "src", "disk.cpp")
+    body = re.search(r"DiskIcon\[258\] = \{(.*?)\};", open(src).read(), re.S).group(1)
+    b = [int(v, 16) for v in re.findall(r"0x[0-9a-fA-F]+", body)]
+    im = Img(32, 32)
+    for y in range(32):
+        for x in range(32):
+            if (b[128 + y * 4 + x // 8] >> (7 - x % 8)) & 1:  # mask, then the icon's black
+                im.put(x, y, K if (b[y * 4 + x // 8] >> (7 - x % 8)) & 1 else W)
+    return im
+
+
 ICONS = [("icon_wifi", wifi), ("icon_rom", rom), ("icon_cd", cd), ("icon_card", sd_card),
-         ("icon_ia", internet_archive), ("icon_sound", sound), ("logo", workshop_logo), ("small_mac", small_mac)]
+         ("icon_ia", internet_archive), ("icon_sound", sound), ("logo", workshop_logo), ("small_mac", small_mac),
+         ("icon_disk", disk)]
 
 
 def main():

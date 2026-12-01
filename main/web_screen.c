@@ -13,7 +13,7 @@
  *
  * To the page:
  *   binary  0x01, then zlib data: u8 bits per pixel, u8 flags (1 = palette
- *           follows), u16 width, u16 height, u16 bytes per row, u16 runs,
+ *           follows, 2 = 16 bits are RGB565 little-endian, not the Mac's own), u16 width, u16 height, u16 bytes per row, u16 runs,
  *           [256 RGB triples], runs x (u16 first row, u16 rows), then the
  *           rows' pixels, run after run. Little-endian.
  *   text    "using" (this page has the Mac), "watching", "taken" (another
@@ -103,6 +103,7 @@ typedef struct {
 	uint32_t pending[WEB_SCREEN_ROW_WORDS];
 	uint32_t palette_version;
 	int bits, row_bytes;
+	bool rgb565;
 	int64_t next_at, sent_at;
 } page_t;
 
@@ -405,7 +406,7 @@ static void put16(uint8_t *p, int v)
 /* Send the page what changed since it last got something */
 static int send_screen(page_t *p, void *token, const web_screen_frame_t *fr)
 {
-	bool everything = p->fresh || p->bits != fr->bits || p->row_bytes != fr->row_bytes;
+	bool everything = p->fresh || p->bits != fr->bits || p->row_bytes != fr->row_bytes || p->rgb565 != fr->rgb565;
 	if (everything) memset(p->pending, 0xff, sizeof(p->pending));
 	bool palette = fr->bits <= 8 && (everything || p->palette_version != fr->palette_version);
 
@@ -426,7 +427,7 @@ static int send_screen(page_t *p, void *token, const web_screen_frame_t *fr)
 	int64_t start = esp_timer_get_time();
 	uint8_t *o = raw;
 	o[0] = (uint8_t)fr->bits;
-	o[1] = palette ? 1 : 0;
+	o[1] = (palette ? 1 : 0) | (fr->rgb565 ? 2 : 0);
 	put16(o + 2, fr->w);
 	put16(o + 4, fr->h);
 	put16(o + 6, fr->row_bytes);
@@ -463,6 +464,7 @@ static int send_screen(page_t *p, void *token, const web_screen_frame_t *fr)
 		p->fresh = false;
 		p->bits = fr->bits;
 		p->row_bytes = fr->row_bytes;
+		p->rgb565 = fr->rgb565;
 		p->palette_version = fr->palette_version;
 		sent_frames++;
 		sent_bytes += out_len + 1;

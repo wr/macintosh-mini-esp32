@@ -5,8 +5,9 @@
 #desk.stack{flex-direction:column;align-items:center}
 #desk .win{margin:0;max-width:none}
 #mac{flex:none}
-#set{flex:none;width:320px}
-#desk.stack #set{width:100%;max-width:460px}
+#right{display:flex;flex-direction:column;gap:16px;flex:none;width:320px}
+#desk.stack #right{width:100%;max-width:460px}
+#right .win{width:100%}
 .bezel{width:max-content;max-width:100%;margin:0 auto;background:linear-gradient(#e9e7e2,#d9d6cf);border-radius:18px;padding:22px 22px 12px;
   box-shadow:inset 0 1px 0 #fff,0 0 0 1px #8c8a85,3px 4px 0 rgba(0,0,0,.35)}
 .chin{display:flex;align-items:center;justify-content:space-between;padding-top:10px;font-size:13px;line-height:1;color:#4a4945}
@@ -31,9 +32,28 @@
 .tools button[hidden],#kb{display:none}
 .coarse #kb{display:inline-block}
 #kbin,#clipin{position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0;border:0;padding:0;min-height:0;resize:none}
-#ask{border:2px solid #000;box-shadow:3px 3px 0 #000;border-radius:0;padding:20px;max-width:360px;font:inherit;color:#000}
-#ask::backdrop{background:rgba(0,0,0,.3)}
-#ask p{margin:0}
-#ask .acts{display:flex;gap:16px;justify-content:flex-end;margin-top:20px}
-#ask button{width:auto;margin:0;padding:0 18px;min-height:38px}
-#ask #no{box-shadow:none;border-radius:8px}
+#ask,.ask{border:2px solid #000;box-shadow:3px 3px 0 #000;border-radius:0;padding:20px;max-width:360px;font:inherit;color:#000;background:#fff}
+#ask::backdrop,.ask::backdrop{background:rgba(0,0,0,.3)}
+#ask p,.ask p{margin:0}
+#ask .acts,.ask .acts{display:flex;gap:16px;justify-content:flex-end;margin-top:20px}
+#ask button,.ask button{width:auto;margin:0;padding:0 18px;min-height:38px}
+#ask #no,.ask .no{box-shadow:none;border-radius:8px}
+/* The Disks window (web_disks.js): one line a disk, each with a ⋯ menu */
+.dl{border:2px solid #000}
+.dr{position:relative;display:flex;align-items:center;gap:10px;padding:8px 8px 8px 10px;border-top:1px solid #000}
+.dr:first-child{border-top:0}
+.dico{flex:none}
+.dr .nm{flex:1;min-width:0;display:flex;flex-direction:column}
+.dr .n{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dr .st{font-size:13px;line-height:1.2}
+.dr .z{font-size:14px;color:#333;white-space:nowrap}
+.dots{display:inline-block;width:auto;margin:0;min-height:30px;padding:0 8px;border-radius:8px;box-shadow:none;font-size:18px;line-height:1}
+.menu{position:absolute;right:-6px;top:calc(100% - 4px);background:#fff;border:2px solid #000;box-shadow:3px 3px 0 #000;z-index:3;min-width:190px}
+.menu button{display:block;width:100%;margin:0;min-height:0;padding:8px 14px;border:0;border-radius:0;box-shadow:none;text-align:left;background:#fff}
+.menu button:hover:not([disabled]),.menu button:focus-visible{background:#000;color:#fff;outline:none}
+.menu button[disabled]{color:#999}
+.freeline{font-size:14px;color:#333;margin:10px 0 0}
+.rule{border-top:1px solid #000;margin-top:16px;padding-top:2px}
+.note{font-size:14px;border:2px solid #000;padding:8px 10px;margin:0 0 12px;display:flex;gap:10px;align-items:center}
+.note span{flex:1}
+.note button{width:auto;margin:0;min-height:32px;padding:0 12px;border-radius:8px;box-shadow:none;font-size:14px}

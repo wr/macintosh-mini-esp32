@@ -29,6 +29,8 @@
 #include "mac_link.h"
 #include "mac_busy.h"
 #include "adb.h"
+#include "disks.h"
+#include "mac_pause.h"
 
 #include <dirent.h>
 #include <strings.h>
@@ -102,10 +104,15 @@ void ClearInterruptFlag(uint32 flag) { __atomic_fetch_and(&InterruptFlags, ~flag
 /* Called by the interpreter every 65536 instructions. */
 static volatile uint32 instr_blocks;	/* 65536-instruction blocks run */
 static volatile uint32 best_block_cycles = 0xffffffff;	/* fastest block since the last report */
-volatile bool emulator_paused;	/* set while the radio is being updated */
+volatile bool emulator_paused;	/* set while the radio is being updated, or a disk copied */
+static volatile bool emulator_parked;	/* the 68k is waiting in here */
 void cpu_do_check_ticks(void)
 {
-	while (emulator_paused) vTaskDelay(pdMS_TO_TICKS(50));
+	if (emulator_paused) {
+		emulator_parked = true;
+		while (emulator_paused) vTaskDelay(pdMS_TO_TICKS(50));
+		emulator_parked = false;
+	}
 	static uint32 last;
 	uint32 now = esp_cpu_get_cycle_count();
 	uint32 d = now - last;
@@ -193,6 +200,32 @@ extern void SysFlushAll(void);
 
 static volatile bool mac_started;
 bool mac_started_flag(void) { return mac_started; }
+extern "C" bool mac_running(void) { return mac_started; }
+
+/* The 68k checks for a pause every 65536 instructions, about 20 ms. Between
+ * instructions no disk call is half done, so after a flush the files are whole. */
+extern "C" bool mac_pause(void)
+{
+	if (!mac_started) return true;
+	emulator_paused = true;
+	for (int i = 0; i < 100 && !emulator_parked; i++) vTaskDelay(pdMS_TO_TICKS(20));
+	if (!emulator_parked) {
+		emulator_paused = false;
+		ESP_LOGW(TAG, "the 68k didn't stop");
+		return false;
+	}
+	SaveXPRAM();
+	SysFlushAll();
+	ESP_LOGI(TAG, "Mac paused");
+	return true;
+}
+
+extern "C" void mac_resume(void)
+{
+	if (!mac_started || !emulator_paused) return;
+	emulator_paused = false;
+	ESP_LOGI(TAG, "Mac carries on");
+}
 
 /* Save PRAM and the disk, then restart, shut down or start setup */
 static void stop_now(controls_action action)
@@ -248,16 +281,29 @@ static bool find_on_card(const char *const *suffixes, char *path, size_t size)
 	return found;
 }
 
-/* Settings the prefs file leaves out: the first disk image on the card,
- * and a ROM under any name ("ROM", "68K.ROM", "Q650.ROM"...). */
+/* Every disk on the card, the startup disk first: the Mac starts from the
+ * first one that can (Basilisk II clears its own startup-disk setting). A
+ * prefs file on the card that names disks keeps them. */
+extern "C" void disks_add_prefs(void)
+{
+	if (PrefsFindString("disk")) return;
+	disk_info_t *d = (disk_info_t *)heap_caps_malloc(DISKS_MAX * sizeof(disk_info_t), MALLOC_CAP_SPIRAM);
+	int n = d ? disks_list(d, DISKS_MAX) : 0;
+	char path[300];
+	for (int i = 0; i < n; i++) {
+		snprintf(path, sizeof(path), "%s/%s", BOARD_CARD_DIR, d[i].file);
+		PrefsAddString("disk", path);
+		ESP_LOGI(TAG, "%s%s", d[i].startup ? "startup disk: " : "disk: ", path);
+	}
+	free(d);
+}
+
+/* Settings the prefs file leaves out: the disks, and a ROM under any name
+ * ("ROM", "68K.ROM", "Q650.ROM"...). */
 static void find_card_files(void)
 {
 	char path[300];
-	static const char *const disks[] = {".hda", ".dsk", ".img", NULL};
-	if (!PrefsFindString("disk") && find_on_card(disks, path, sizeof(path))) {
-		PrefsAddString("disk", path);
-		ESP_LOGI(TAG, "startup disk: %s", path);
-	}
+	disks_add_prefs();
 	static const char *const roms[] = {"ROM", ".rom", NULL};
 	const char *rom = PrefsFindString("rom");
 	FILE *f = rom ? fopen(rom, "rb") : NULL;

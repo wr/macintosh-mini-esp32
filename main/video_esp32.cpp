@@ -47,6 +47,8 @@ static uint32 bytes_per_row = SCREEN_W;
 static volatile uint32 web_rows[WEB_SCREEN_ROW_WORDS];
 static uint8 palette_rgb[256 * 3];
 static volatile uint32 palette_version;
+static const uint16_t *instead;	/* RGB565 picture on the panel instead of the Mac's, while it's paused */
+static uint32 instead_rows[SCREEN_H];	/* a checksum of each of its rows, to send the page only what changed */
 
 class esp32_monitor_desc : public monitor_desc {
 public:
@@ -295,9 +297,45 @@ bool video_snapshot_info(int *w, int *h, int *bits, uint32 *row_bytes, const uin
 /* For the web page. The pixels are the shadow copy, which only the video task
  * writes: a row it changes while the web reads it is marked again, so the
  * page gets it next time. */
+/* While the Mac is paused: leave the panel to whoever drew this picture
+ * (the setup screen's code), and send it to the web page too. Again with
+ * the same picture once it changed; NULL to go back to the Mac's screen. */
+void video_show_instead(const uint16_t *rgb565)
+{
+	bool fresh = rgb565 != instead;
+	if (rgb565) video_hold = true;
+	instead = rgb565;
+	if (!rgb565) {
+		full_redraw = true;
+		video_hold = false;
+	}
+	for (int y = 0; y < SCREEN_H; y++) {
+		uint32 sum = 0;
+		if (rgb565) {
+			const uint16_t *p = rgb565 + y * SCREEN_W;
+			for (int x = 0; x < SCREEN_W; x++) sum = sum * 31 + p[x];
+		}
+		if (fresh || sum != instead_rows[y]) __atomic_fetch_or(&web_rows[y >> 5], 1u << (y & 31), __ATOMIC_RELAXED);
+		instead_rows[y] = sum;
+	}
+}
+
 bool video_web_frame(web_screen_frame_t *f)
 {
 	if (!shadow) return false;
+	const uint16_t *pic = instead;
+	if (pic) {
+		f->w = SCREEN_W;
+		f->h = SCREEN_H;
+		f->bits = 16;
+		f->rgb565 = true;
+		f->row_bytes = SCREEN_W * 2;
+		f->pixels = (const uint8_t *)pic;
+		f->palette = palette_rgb;
+		f->palette_version = palette_version;
+		return true;
+	}
+	f->rgb565 = false;
 	static const int bits_for[] = {1, 2, 4, 8, 16, 32};
 	f->w = SCREEN_W;
 	f->h = SCREEN_H;

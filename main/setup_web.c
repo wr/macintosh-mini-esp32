@@ -13,6 +13,8 @@
 #include "setup.h"
 #include "audio_esp32.h"
 #include "board.h"
+#include "disks.h"
+#include "disks_web.h"
 #include "downloads.h"
 #include "net.h"
 #include "settings.h"
@@ -103,7 +105,16 @@ static const char STYLE[] =
 	".check{display:flex;gap:10px;align-items:center;margin-top:18px;font-weight:600}"
 	".check input{width:24px;min-height:24px;height:24px;margin:0;accent-color:#000}"
 	"input[type=range]{padding:0;border:0;accent-color:#000}"
-	".range{display:flex;gap:10px;align-items:center;font-size:14px}.range input{flex:1;min-width:0}";
+	".range{display:flex;gap:10px;align-items:center;font-size:14px}.range input{flex:1;min-width:0}"
+	".choice{text-align:left;padding:12px 16px;font-weight:400}.choice b{display:block}"
+	".choice span{font-size:14px;color:#333}.choice:active span{color:#fff}"
+	".linkbtn{display:inline;width:auto;margin:0;padding:0;min-height:0;border:0;border-radius:0;box-shadow:none;"
+	"background:none;font:inherit;text-decoration:underline;color:#000}.linkbtn:active{background:none;color:#000}"
+	".prog{border:2px solid #000;height:22px;padding:2px;margin:6px 0 14px}"
+	".up{margin-top:14px}.hint{font-size:13px;color:#555;margin:8px 0 0}"
+	".addrow{display:flex;gap:8px;margin-top:10px}.addrow input{min-height:42px;padding:8px 10px;flex:1;min-width:0}"
+	".addrow button{width:auto;margin:0;min-height:42px;padding:0 14px;border-radius:8px;box-shadow:none}"
+	".prog i{display:block;height:100%;background:repeating-linear-gradient(90deg,#000 0 6px,#555 6px 8px)}";
 
 static void page_alloc(page_t *b)
 {
@@ -196,6 +207,9 @@ static char *read_body(httpd_req_t *req, size_t max, size_t *len)
 	return buf;
 }
 
+char *web_read_body(httpd_req_t *req, size_t max, size_t *len) { return read_body(req, max, len); }
+bool web_form_get(const char *body, const char *key, char *out, size_t size) { return form_get(body, key, out, size); }
+
 static esp_err_t redirect(httpd_req_t *req, const char *to)
 {
 	httpd_resp_set_status(req, "303 See Other");
@@ -253,7 +267,7 @@ static esp_err_t connecting_page(httpd_req_t *req)
 	put(&b, "<p>Joining <b>");
 	put_esc(&b, setup_state.join_ssid);
 	put(&b, "</b>…</p><p>This setup network goes away once your Mini is connected. Your phone goes back to your own Wi-Fi.</p>"
-	        "<p>Then scan the new code on the Mini's screen to add a ROM.</p>");
+	        "<p>Then scan the new code on the Mini's screen.</p>");
 	return page_send(req, &b);
 }
 
@@ -297,6 +311,39 @@ static esp_err_t rom_page(httpd_req_t *req, const char *error)
 	        "this.disabled=true;this.textContent=\"Checking…\";"
 	        "var r=await fetch(\"/rom\",{method:\"POST\",body:f});"
 	        "document.open();document.write(await r.text());document.close();}</script>");
+	return page_send(req, &b);
+}
+
+extern const char web_disks_js[] asm("_binary_web_disks_js_start");
+
+/* Setup asks which disk before the ROM, so ours downloads meanwhile */
+static esp_err_t disk_choice_page(httpd_req_t *req)
+{
+	page_t b;
+	page_start(&b, "Choose a disk", NULL);
+	put(&b, "<p>Your Mac needs a startup disk: a disk image with its system software on it.</p>"
+	        "<form method=\"post\" action=\"/disk-choice\">"
+	        "<button class=\"choice\" name=\"choice\" value=\"ours\" type=\"submit\"><b>Use Mac OS 8.1</b>"
+	        "<span>Recommended. Our disk, set up for the Mini. It downloads by itself while you add a ROM.</span></button>"
+	        "<button class=\"choice\" name=\"choice\" value=\"own\" type=\"submit\"><b>Use my own disk</b>"
+	        "<span>A Mac disk image from your phone or computer, or a download link.</span></button></form>"
+	        "<p class=\"small\" style=\"margin-top:22px\">You can add more disks, or switch, later on the Mini's web page.</p>");
+	return page_send(req, &b);
+}
+
+static esp_err_t own_disk_page(httpd_req_t *req)
+{
+	page_t b;
+	page_start(&b, "Add your disk", NULL);
+	if (disk_job.state == JOB_FAILED && (disk_job.kind == JOB_UPLOAD || disk_job.kind == JOB_LINK))
+		put_error(&b, disk_job.why);
+	else if (disk_job.state == JOB_DONE && (disk_job.kind == JOB_UPLOAD || disk_job.kind == JOB_LINK))
+		put_error(&b, "That disk can't start up the Mac: it has no System Folder. Add one that can, or use Mac OS 8.1.");
+	put(&b, "<p>Your Mac starts up from the disk you add here.</p><div id=\"add\"></div>"
+	        "<form method=\"post\" action=\"/disk-choice\"><p class=\"small\" style=\"margin-top:22px\">"
+	        "<button class=\"linkbtn\" name=\"choice\" value=\"ours\" type=\"submit\">Use Mac OS 8.1 instead</button></p></form>"
+	        "<script>%s\nMiniDisks.setupAdd(document.getElementById(\"add\"));</script>",
+	    web_disks_js);
 	return page_send(req, &b);
 }
 
@@ -407,16 +454,17 @@ static esp_err_t mac_page(httpd_req_t *req, const char *note)
 	        "<div class=\"tools\"><button id=\"restart\" type=\"button\">Restart</button>"
 	        "<button id=\"cmd\" type=\"button\">&#8984; Command</button><button id=\"fs\" type=\"button\">Full screen</button>"
 	        "<button id=\"kb\" type=\"button\">Keyboard</button></div></div>"
-	        "<div class=\"win\" id=\"set\"><div class=\"bar\"><h1>Settings</h1></div><div class=\"body\">",
+	        "<div id=\"right\"><div class=\"win\" id=\"set\"><div class=\"bar\"><h1>Settings</h1></div><div class=\"body\">",
 	    STYLE, web_screen_css);
 	put_settings(&b, false, note);
-	put(&b, "</div></div></div>"
+	put(&b, "</div></div><div class=\"win\" id=\"disks\"><div class=\"bar\"><h1>Disks</h1></div>"
+	        "<div class=\"body\" id=\"dbody\"></div></div></div></div>"
 	        "<input id=\"kbin\" autocapitalize=\"off\" autocorrect=\"off\" autocomplete=\"off\" spellcheck=\"false\" aria-hidden=\"true\">"
 	        "<textarea id=\"clipin\" aria-hidden=\"true\" tabindex=\"-1\"></textarea>"
 	        "<dialog id=\"ask\"><p>Restart your Mac? Anything not saved will be lost.</p>"
 	        "<div class=\"acts\"><button id=\"no\" type=\"button\">Cancel</button><button id=\"yes\" type=\"button\">Restart</button></div></dialog>"
-	        "<script>%s</script></body></html>",
-	    web_screen_js);
+	        "<script>%s</script><script>%s\nMiniDisks.window(document.getElementById(\"dbody\"));</script></body></html>",
+	    web_screen_js, web_disks_js);
 	return send_page(req, &b);
 }
 
@@ -426,6 +474,8 @@ static esp_err_t all_set_page(httpd_req_t *req)
 	page_start(&b, "All set", setup_state.active ? "<meta http-equiv=\"refresh\" content=\"10\">" : NULL);
 	if (!setup_state.active) {
 		put(&b, "<p>Your Mac is running.</p>");
+	} else if (!setup_state.disk_ok && setup_state.disk_choice == SETUP_DISK_OWN) {
+		put(&b, "<p>Your Mac starts as soon as your disk has downloaded. Listen for the chime.</p>");
 	} else if (!setup_state.disk_ok) {
 		if (disk_progress >= 0)
 			put(&b, "<p>Your Mac starts as soon as Mac OS 8.1 has finished downloading (%d%%). Listen for the chime.</p>", disk_progress);
@@ -463,6 +513,9 @@ static esp_err_t home(httpd_req_t *req)
 		return wifi_page(req, setup_state.join_error);
 	}
 	if (board_card_state() == CARD_UNUSABLE) return erase_page(req, NULL);
+	if (setup_state.active && !setup_state.disk_ok && setup_state.disk_choice == SETUP_DISK_UNCHOSEN)
+		return disk_choice_page(req);
+	if (setup_state.active && setup_own_disk_needed()) return own_disk_page(req);
 	if (setup_state.active && !setup_state.rom_ok) return rom_page(req, NULL);
 	if (setup_state.active && setup_state.settings_needed && !setup_state.settings_done) return settings_page(req, true, NULL);
 	if (setup_state.active) return all_set_page(req);
@@ -522,6 +575,19 @@ static esp_err_t on_connect(httpd_req_t *req)
 	net_try_network(setup_state.join_ssid, setup_state.join_pass);
 	setup_state.joining = true;	/* after the switch, so the old network can't count as joined */
 	return connecting_page(req);
+}
+
+static esp_err_t on_disk_choice(httpd_req_t *req)
+{
+	char *body = read_body(req, 1024, NULL);
+	char choice[8] = "";
+	if (body) form_get(body, "choice", choice, sizeof(choice));
+	free(body);
+	if (setup_state.active && !setup_state.disk_ok) {
+		if (strcmp(choice, "ours") == 0) setup_state.disk_choice = SETUP_DISK_OURS;
+		else if (strcmp(choice, "own") == 0 && setup_state.disk_choice != SETUP_DISK_OURS) setup_state.disk_choice = SETUP_DISK_OWN;
+	}
+	return redirect(req, "/");
 }
 
 static esp_err_t on_erase(httpd_req_t *req)
@@ -658,18 +724,21 @@ void setup_web_start(void)
 	cfg.max_open_sockets = WEB_CONNECTIONS;
 	cfg.stack_size = 16384;	/* handlers make HTTPS requests (ROM links, chimes) */
 	cfg.uri_match_fn = httpd_uri_match_wildcard;
-	cfg.max_uri_handlers = 12;
+	cfg.max_uri_handlers = 24;
 	cfg.lru_purge_enable = true;
 	cfg.recv_wait_timeout = 30;
+	cfg.send_wait_timeout = 30;	/* a browser asking where to save a disk copy stops reading for a while */
 	cfg.core_id = 0;
 	if (httpd_start(&server, &cfg) != ESP_OK) {
 		ESP_LOGE(TAG, "web server failed");
 		return;
 	}
 	web_screen_register(server);	/* before the catch-all below */
+	disks_web_register(server);
 	const httpd_uri_t uris[] = {
 		{.uri = "/connect", .method = HTTP_POST, .handler = on_connect},
 		{.uri = "/erase", .method = HTTP_POST, .handler = on_erase},
+		{.uri = "/disk-choice", .method = HTTP_POST, .handler = on_disk_choice},
 		{.uri = "/rom", .method = HTTP_POST, .handler = on_rom},
 		{.uri = "/rom-url", .method = HTTP_POST, .handler = on_rom_url},
 		{.uri = "/settings", .method = HTTP_POST, .handler = on_settings},
