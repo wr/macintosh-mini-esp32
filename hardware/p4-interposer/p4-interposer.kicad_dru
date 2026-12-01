@@ -1,0 +1,7 @@
+(version 1)
+(rule "Pour 0.3 mm from board edge"
+	(condition "A.Type == 'Zone'")
+	(constraint edge_clearance (min 0.3mm)))
+(rule "U1 SOT-563, 0.5 mm pin pitch"
+	(condition "A.insideCourtyard('U1') && B.insideCourtyard('U1')")
+	(constraint clearance (min 0.12mm)))

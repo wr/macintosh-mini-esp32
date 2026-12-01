@@ -12,7 +12,9 @@ screen. Sister project of github.com/wr/macintosh-mini (the Raspberry Pi build).
 - Never commit Apple files: ROMs, disk images, chimes. They live on the memory card.
 - The setup screen's Charcoal, Geneva and Trash are Apple's: `tools/gen_setup_os8.py` takes them from the
   Mac OS 8.1 disk at build time (into `build/setup_os8/`). Never commit them or anything made from them.
-- Licence: GPL-2.0-or-later, every new file starts with an SPDX line.
+- Licence: GPL-2.0-or-later, every new file starts with an SPDX line. Hardware in `hardware/` is
+  CERN-OHL-S-2.0 instead, with a `LICENSE` in each board's folder, since KiCad files can't carry an
+  SPDX line.
 
 ## Commands
 ```sh
@@ -86,6 +88,9 @@ tools/make_sit.py        packs the Mac OS software and the Read Me into Maclock.
 tools/gen_cpu.sh         builds upstream's 68k code generators for the build machine
 tools/gen_setup_os8.py   the setup screen's fonts and Trash, from the Mac OS 8.1 disk (build time)
 docs/wiring.md           screen wiring
+hardware/p4-interposer/  plug-in board: screen, P4 board, link to the main board rev 2027.01 (KiCad 10)
+hardware/p4-spacer/      printed post that stops the interposer tipping toward the screen (build123d;
+                         build.sh runs the tests and writes the STL and STEP)
 ```
 
 ## Releases

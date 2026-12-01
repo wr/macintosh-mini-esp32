@@ -1,0 +1,2 @@
+# SPDX-License-Identifier: CERN-OHL-S-2.0
+build123d==0.11.1
