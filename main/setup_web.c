@@ -23,6 +23,7 @@
 #include "settings.h"
 #include "tz_zones.h"
 #include "update.h"
+#include "web_auth.h"
 #include "web_screen.h"
 
 #include <ctype.h>
@@ -398,16 +399,22 @@ extern const char web_settings_js[] asm("_binary_web_settings_js_start");
 #define NAME_ERROR "The name didn't change. Use up to 32 letters, numbers and hyphens, with no hyphen at either end. " \
                    "The other settings were saved."
 
+#define PW_NOTE "Asked for when this page is opened. It crosses your Wi-Fi as typed, so don't reuse one from somewhere else."
+
 /* The settings form, in a window's body: two group boxes of rows, as in a
  * control panel, the second titled by its checkbox. Starting: during setup,
  * where saving goes on to the next page; otherwise it saves in place
  * (web_settings.js). version: the Mini's version beside Save (the Mac's page
  * has it in System Stats instead). How the last save went is a toast;
- * bad_name is a name that wasn't taken, shown again to be put right. */
+ * bad_name is a name that wasn't taken, shown again to be put right.
+ * The last row is the web page password (web_auth.h), named as Maclock Setup
+ * names it: On or Off and a button for its dialog, which sets it or turns it
+ * off there and then (/password), apart from Save. */
 static void put_settings(page_t *b, bool starting, bool version, const char *note, const char *bad_name)
 {
 	settings_t s;
 	settings_load(&s);
+	bool pw = web_auth_on();
 	put_toast(b, note, bad_name ? NAME_ERROR : NULL);
 	put(b, "<p id=\"said\" class=\"vh\" role=\"status\"></p>"	/* what web_settings.js's notes say, read out */
 	       "<form id=\"sform\" method=\"post\" action=\"/settings\"%s><div class=\"grp\">"
@@ -430,7 +437,9 @@ static void put_settings(page_t *b, bool starting, bool version, const char *not
 	for (size_t i = 0; i < sizeof(tz_zones) / sizeof(tz_zones[0]); i++) {
 		put(b, "<option%s>%s</option>", strcmp(s.tz_name, tz_zones[i][0]) == 0 ? " selected" : "", tz_zones[i][0]);
 	}
-	put(b, "</select></span></div></div>");
+	put(b, "</select></span></div><div class=\"r\"><span>Web page password</span><span class=\"v\">"
+	       "<span class=\"muted\" id=\"pwstate\">%s</span><button id=\"pwset\" type=\"button\">%s</button></span></div></div>",
+	    pw ? "On" : "Off", pw ? "Change\u2026" : "Set\u2026");
 
 	bool place = settings_tz_has_place(s.tz_name);
 	put(b, "<fieldset class=\"grp\"><legend><label class=\"check\"><input id=\"d\" name=\"dim_on\" type=\"checkbox\" value=\"1\"%s>"
@@ -447,9 +456,21 @@ static void put_settings(page_t *b, bool starting, bool version, const char *not
 	dim_note(note_text, sizeof(note_text), &s);
 	put(b, "%s</p></fieldset><div class=\"foot\">", note_text);
 	if (version) put(b, "<span class=\"muted\">Version %s</span>", update_version());
+	/* In a span: the foot pushes its own buttons to the right */
+	put(b, "<span><button id=\"out\" class=\"linkbtn\" type=\"button\"%s>Sign Out</button></span>", pw && !starting ? "" : " hidden");
 	put(b, "<button class=\"dflt\" type=\"submit\">%s</button></div>", starting ? "Start my Mac" : "Save");
 	if (update_status[0]) put(b, "<p class=\"small\" style=\"margin:10px 0 0\">%s</p>", update_status);
-	put(b, "</form><script>"
+	put(b, "</form>"
+	       "<dialog id=\"pwd\" class=\"sheet\" aria-labelledby=\"pwt\"><div class=\"bar\"><h1 id=\"pwt\">Web Page Password</h1></div>"
+	       "<form id=\"pwform\" class=\"body\"><div class=\"err\" id=\"pwerr\" hidden></div>"
+	       "<label for=\"pw\" id=\"pwlabel\">%s</label>"
+	       "<input id=\"pw\" type=\"password\" maxlength=\"%d\" autocomplete=\"new-password\">"
+	       "<p class=\"small\" style=\"margin:10px 0 0\">" PW_NOTE "</p>"
+	       "<div class=\"acts\"><button id=\"pwoff\" type=\"button\" style=\"margin-right:auto\"%s>Turn Off</button>"
+	       "<button id=\"pwno\" type=\"button\">Cancel</button><button class=\"dflt\" type=\"submit\">Set Password</button></div>"
+	       "</form></dialog>",
+	    pw ? "New password" : "Password", WEB_AUTH_MAX, pw ? "" : " hidden");
+	put(b, "<script>"
 	       /* Without a saved zone, start from the phone's own */
 	       "%s%s</script>",
 	    s.tz_name[0] ? "" : "try{var z=Intl.DateTimeFormat().resolvedOptions().timeZone,e=document.getElementById(\"z\");"
@@ -522,6 +543,23 @@ static esp_err_t mac_page(httpd_req_t *req, const char *note, const char *bad_na
 	return send_page(req, &b);
 }
 
+/* What a browser that hasn't signed in gets in place of every page */
+static esp_err_t signin_page(httpd_req_t *req, const char *error)
+{
+	page_t b;
+	page_start(&b, "Sign In", "<style>body .win{max-width:300px}</style>"	/* "body": it comes before the pages' own style */);
+	put_error(&b, error);
+	put(&b, "<form method=\"post\" action=\"/signin\"><input id=\"p\" name=\"password\" aria-label=\"Web page password\" type=\"password\" maxlength=\"%d\" autocomplete=\"current-password\" autofocus>"
+	        "<div class=\"acts\"><button class=\"dflt\" type=\"submit\">Sign In</button></div></form>"
+	        /* Opens downwards, in the window */
+	        "<details class=\"more\"><summary>Forgot password?</summary>"
+	        "<p class=\"small\">On the Mini, open Maclock Setup and turn off Web page password.</p>"
+	        "<p class=\"small\">Or hold the Mini's left button for 10 seconds. That turns the password off and starts Wi-Fi setup again.</p>"
+	        "</details>",
+	    WEB_AUTH_MAX);
+	return page_send(req, &b);
+}
+
 static esp_err_t all_set_page(httpd_req_t *req)
 {
 	page_t b;
@@ -545,7 +583,7 @@ static esp_err_t all_set_page(httpd_req_t *req)
 	put_esc(&b, s.hostname);
 	put(&b, ".local</b>");
 	if (net_ip()) put(&b, "<br><span class=\"small\">or http://%s</span>", net_ip());
-	put(&b, "</p><p class=\"small\">To join a different Wi-Fi network, hold the Mini's left button for 10 seconds.</p>");
+	put(&b, "</p><p class=\"small\">To join a different Wi-Fi network, hold the Mini's left button for 10 seconds. That turns off the web page password too.</p>");
 	return page_send(req, &b);
 }
 
@@ -602,10 +640,20 @@ static bool from_hotspot(httpd_req_t *req)
 	return strcmp(host, HOTSPOT_IP) != 0;
 }
 
+/* Signed in, or no password is set, or over the hotspot. The hotspot is only
+ * up with no Wi-Fi saved or after the left button's 10 seconds, which turns the
+ * password off too; its pages (join Wi-Fi, erase a card that can't be used)
+ * stay open so a Mini with a password can always be put back on a network. */
+static bool allowed(httpd_req_t *req) { return web_auth_ok(req) || on_hotspot(req); }
+
+/* For the handlers the hotspot's pages use; the rest use web_auth_gate itself */
+static bool gate(httpd_req_t *req) { return on_hotspot(req) || web_auth_gate(req); }
+
 static esp_err_t on_get(httpd_req_t *req)
 {
 	/* On the hotspot, every address leads to the setup page: that's what makes phones open it */
 	if (from_hotspot(req)) return redirect(req, "http://" HOTSPOT_IP "/");
+	if (!allowed(req)) return strcmp(req->uri, "/") == 0 ? signin_page(req, NULL) : redirect(req, "/");
 	if (strcmp(req->uri, "/other-card") == 0) {
 		setup_state.erase_declined = true;
 		return other_card_page(req);
@@ -619,6 +667,7 @@ static esp_err_t on_get(httpd_req_t *req)
 
 static esp_err_t on_connect(httpd_req_t *req)
 {
+	if (!gate(req)) return ESP_FAIL;
 	char *body = read_body(req, 4096, NULL);
 	if (!body) return redirect(req, "/");
 	char network[64], other[64], password[80], tz[64];
@@ -640,6 +689,7 @@ static esp_err_t on_connect(httpd_req_t *req)
 
 static esp_err_t on_disk_choice(httpd_req_t *req)
 {
+	if (!web_auth_gate(req)) return ESP_FAIL;
 	char *body = read_body(req, 1024, NULL);
 	char choice[8] = "";
 	if (body) form_get(body, "choice", choice, sizeof(choice));
@@ -653,6 +703,7 @@ static esp_err_t on_disk_choice(httpd_req_t *req)
 
 static esp_err_t on_erase(httpd_req_t *req)
 {
+	if (!gate(req)) return ESP_FAIL;
 	char *body = read_body(req, 1024, NULL);
 	free(body);
 	if (board_card_state() == CARD_UNUSABLE && !board_card_erase())
@@ -682,6 +733,7 @@ static esp_err_t save_rom(httpd_req_t *req, const uint8_t *data, size_t len)
 
 static esp_err_t on_rom(httpd_req_t *req)
 {
+	if (!web_auth_gate(req)) return ESP_FAIL;
 	if (req->content_len > ROM_MAX) return rom_page(req, "That file is too big to be a ROM.");
 	size_t len;
 	char *data = read_body(req, ROM_MAX, &len);
@@ -693,6 +745,7 @@ static esp_err_t on_rom(httpd_req_t *req)
 
 static esp_err_t on_rom_url(httpd_req_t *req)
 {
+	if (!web_auth_gate(req)) return ESP_FAIL;
 	char *body = read_body(req, 4096, NULL);
 	if (!body) return redirect(req, "/");
 	char url[600];
@@ -720,6 +773,7 @@ static int parse_time(const char *t, int sun, int fallback)
 
 static esp_err_t on_settings(httpd_req_t *req)
 {
+	if (!web_auth_gate(req)) return ESP_FAIL;
 	char *body = read_body(req, 4096, NULL);
 	if (!body) return redirect(req, "/");
 	settings_t s;
@@ -796,6 +850,69 @@ static esp_err_t on_settings(httpd_req_t *req)
 	return settings_page(req, false, note, bad_name);
 }
 
+/* The password's dialog: pw sets it, off turns it off. The browser that set it
+ * stays signed in; every other one signs in again. */
+static esp_err_t on_password(httpd_req_t *req)
+{
+	if (!web_auth_gate(req)) return ESP_FAIL;
+	char *body = read_body(req, 1024, NULL);
+	char pw[WEB_AUTH_MAX + 8] = "", off[4] = "";
+	if (body) form_get(body, "pw", pw, sizeof(pw)), form_get(body, "off", off, sizeof(off));
+	free(body);
+	const char *error = NULL;
+	if (off[0]) {
+		if (!web_auth_set(NULL)) error = "The Mini couldn't turn the password off. Try again.";
+		else web_auth_cookie(req, false);
+	} else if (!pw[0]) {
+		error = "Type a password.";
+	} else if (strlen(pw) > WEB_AUTH_MAX) {
+		error = "That password is too long. Use up to 64 characters.";
+	} else if (web_auth_set(pw)) {
+		web_auth_cookie(req, true);
+	} else {
+		error = "The Mini couldn't save the password. Try again.";
+	}
+	page_t b;
+	page_alloc(&b);
+	put(&b, "{\"password\":%s", web_auth_on() ? "true" : "false");
+	if (error) {
+		put(&b, ",\"error\":");
+		put_json(&b, error);
+	}
+	put(&b, "}");
+	httpd_resp_set_type(req, "application/json");
+	httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+	esp_err_t err = httpd_resp_send(req, b.p, b.len);
+	free(b.p);
+	return err;
+}
+
+/* The sign-in page's password. Right: the browser gets its cookie and the page
+ * it came for. */
+static esp_err_t on_signin(httpd_req_t *req)
+{
+	char *body = read_body(req, 1024, NULL);
+	char password[WEB_AUTH_MAX + 8] = "";
+	if (body) form_get(body, "password", password, sizeof(password));
+	free(body);
+	if (!web_auth_on()) return redirect(req, "/");
+	switch (web_auth_try(password)) {
+	case WEB_AUTH_OK:
+		web_auth_cookie(req, true);
+		return redirect(req, "/");
+	case WEB_AUTH_WAIT:
+		return signin_page(req, "Too many wrong passwords. Wait a minute, then try again.");
+	}
+	return signin_page(req, "That isn't the password.");
+}
+
+static esp_err_t on_signout(httpd_req_t *req)
+{
+	free(read_body(req, 1024, NULL));
+	web_auth_cookie(req, false);
+	return redirect(req, "/");
+}
+
 /* System Stats, for web_screen.js: sizes in bytes as [free, all], the signal
  * in dBm, busy in percent over the last few seconds.
  * mac: the emulated Mac. cpu is the 680x0 (0 until it starts); mem is Mac OS's
@@ -805,6 +922,7 @@ static esp_err_t on_settings(httpd_req_t *req)
  *   the processor's own RAM together). */
 static esp_err_t on_about(httpd_req_t *req)
 {
+	if (!web_auth_gate(req)) return ESP_FAIL;
 	static const char *const why[] = {[MAC_MEM_STARTING] = "starting", [MAC_MEM_OLD] = "old", [MAC_MEM_NONE] = "none"};
 	static char radio[24];
 	if (!radio[0] || strcmp(radio, "unknown") == 0) net_radio_version(radio, sizeof(radio));
@@ -857,6 +975,7 @@ static esp_err_t on_favicon(httpd_req_t *req)
 
 static esp_err_t on_play(httpd_req_t *req)
 {
+	if (!web_auth_gate(req)) return ESP_FAIL;
 	char *body = read_body(req, 512, NULL);
 	char chime[40] = "", why[120] = "";
 	if (body) form_get(body, "chime", chime, sizeof(chime));
@@ -918,6 +1037,9 @@ void setup_web_start(void)
 		{.uri = "/rom-url", .method = HTTP_POST, .handler = on_rom_url},
 		{.uri = "/settings", .method = HTTP_POST, .handler = on_settings},
 		{.uri = "/play", .method = HTTP_POST, .handler = on_play},
+		{.uri = "/password", .method = HTTP_POST, .handler = on_password},
+		{.uri = "/signin", .method = HTTP_POST, .handler = on_signin},
+		{.uri = "/signout", .method = HTTP_POST, .handler = on_signout},
 		{.uri = "/about.json", .method = HTTP_GET, .handler = on_about},
 		{.uri = "/favicon.png", .method = HTTP_GET, .handler = on_favicon},
 		{.uri = "/*", .method = HTTP_GET, .handler = on_get},

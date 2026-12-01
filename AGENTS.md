@@ -56,6 +56,7 @@ main/setup.c             setup before the Mac starts: card, Wi-Fi, ROM, a disk (
                          of the owner's), settings
 main/setup_web.c         the phone pages, System Stats' numbers (/about.json), the pages' icon, and the
                          hotspot's name server
+main/web_auth.c          the pages' password: off unless the owner sets one; the sign-in cookie
 main/web_style.css       the pages' Platinum look, setup and settings alike
 main/web_settings.js     the Settings window: saving in place, with a toast for how it went
 main/web_screen.c        the Mac's screen on the settings page (a WebSocket), the mouse and keys back,
@@ -80,7 +81,8 @@ web/                     the install page (GitHub Pages, ESP Web Tools)
 mac/MiniStatus/          Mac OS extension "Maclock Status": the menu bar item (battery, Wi-Fi, chime, dimming),
                          restarting Mac OS when the Mini asks, and Mac OS's memory for System Stats
 mac/MiniPanel/           Mac OS control panel "Maclock Setup": the Mini's name, chime, time zone,
-                         brightness, dimming, laid out like the settings page
+                         brightness, dimming, laid out like the settings page; turns the web page's
+                         password off
 mac/MiniLink.h           the requests and replies both use, on both builds; on a Mac that isn't a Mini
                          nothing answers them
 mac/ReadMe.txt           the Read Me in Maclock.sit
@@ -131,5 +133,13 @@ hardware/p4-spacer/      printed post that stops the interposer tipping toward t
   the same name in the card's `.delete` folder, holding the disk's size. Marked disks are deleted
   at the next start, before the web pages and Basilisk II start; a disk whose size no longer
   matches its mark stays. While one is marked, Special > Restart in Mac OS restarts the Mini too.
+- The web pages can ask for a password ("Web page password" in Settings and in Maclock Setup, off
+  by default; set at `/password`, apart from Save). NVS holds a salted hash and a
+  random key; a browser that signs in gets the key as its cookie, so setting the password again
+  signs every browser out. Every handler but sign-in and the icon starts with `web_auth_gate`; a
+  new one must too. The hotspot's pages (join Wi-Fi, erase a card) stay open. A forgotten password
+  is turned off by the left button's 10 seconds (with Wi-Fi setup) or in Maclock Setup, which can
+  turn it off but never set one. The pages are plain HTTP, so this keeps other people on the Wi-Fi
+  out; it hides nothing from someone listening to the network.
 - Sound is 16-bit stereo. The Mac sees 22254.5 Hz; the speaker runs at 22050 Hz because the ES8311
   has no clock setting for 22254.5.

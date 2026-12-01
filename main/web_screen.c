@@ -43,6 +43,7 @@
 #include "control.h"
 #include "mac_link.h"
 #include "usb_input.h"
+#include "web_auth.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -102,6 +103,7 @@ typedef struct {
 	volatile uint8_t say;		/* a text message waiting */
 	volatile int8_t restart_said;	/* the MAC_RESTART_... it was last told, or -1 */
 	bool closing;			/* a send failed; the server is closing it */
+	uint32_t auth;			/* web_auth_changes() when it opened: signed in under that password */
 	uint32_t pending[WEB_SCREEN_ROW_WORDS];
 	uint32_t palette_version;
 	int bits, row_bytes;
@@ -237,12 +239,15 @@ static void on_closed(void *token)
  * (it doesn't call the handler below for the handshake) */
 static esp_err_t on_open(httpd_req_t *req)
 {
+	uint32_t auth = web_auth_changes();	/* before the check: a change during it closes this one */
+	if (!web_auth_ok(req)) return ESP_FAIL;	/* closes it; the page then finds it must sign in */
 	void *token = malloc(1);
 	if (!token) return ESP_ERR_NO_MEM;
 	xSemaphoreTake(lock, portMAX_DELAY);
 	page_t *p = find_page(NULL);
 	if (p) {
 		p->fd = httpd_req_to_sockfd(req);
+		p->auth = auth;
 		p->token = token;
 		p->fresh = true;
 		p->closing = false;
@@ -499,6 +504,13 @@ static void screen_task(void *arg)
 			bool using = token && token == user_token;
 			xSemaphoreGive(lock);
 			if (!token) continue;
+			if (p->auth != web_auth_changes()) {	/* the password changed: this page signs in again */
+				httpd_sess_trigger_close(server, p->fd);
+				xSemaphoreTake(lock, portMAX_DELAY);
+				if (p->token == token) p->closing = true;
+				xSemaphoreGive(lock);
+				continue;
+			}
 			any = true;
 			for (int w = 0; w < WEB_SCREEN_ROW_WORDS; w++) p->pending[w] |= rows[w];
 			if (!say && now - p->sent_at > QUIET_US) say = SAY_STILL_HERE;

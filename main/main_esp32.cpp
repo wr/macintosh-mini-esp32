@@ -27,6 +27,7 @@
 #include "update.h"
 #include "usb_input.h"
 #include "mac_link.h"
+#include "web_auth.h"
 #include "mac_busy.h"
 #include "adb.h"
 #include "disks.h"
@@ -243,7 +244,10 @@ static void stop_now(controls_action action)
 		if (esp_timer_get_time() > 120 * 1000000LL) update_keep_running_version();
 	}
 	if (action == CONTROLS_SHUT_DOWN) board_controls_sleep();
-	if (action == CONTROLS_SETUP) setup_request_next_start();
+	if (action == CONTROLS_SETUP) {
+		web_auth_set(NULL);	/* the way back in when the pages' password is forgotten */
+		setup_request_next_start();
+	}
 	esp_restart();
 }
 

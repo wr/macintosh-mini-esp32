@@ -29,6 +29,7 @@
 #include "disks_web.h"
 #include "board.h"
 #include "board_controls.h"
+#include "web_auth.h"
 #include "disks.h"
 #include "downloads.h"
 #include "mac_pause.h"
@@ -182,6 +183,7 @@ static void drain(httpd_req_t *req, size_t left, uint8_t *buf, size_t size)
 
 static esp_err_t on_list(httpd_req_t *req)
 {
+	if (!web_auth_gate(req)) return ESP_FAIL;
 	forget_stale_upload();
 	disk_info_t *d = heap_caps_malloc(DISKS_MAX * sizeof(disk_info_t), MALLOC_CAP_SPIRAM);
 	int n = d ? disks_list(d, DISKS_MAX) : 0;
@@ -339,6 +341,7 @@ static void upload_task(void *arg)
 
 static esp_err_t on_upload(httpd_req_t *req)
 {
+	if (!web_auth_gate(req)) return ESP_FAIL;
 	httpd_req_t *copy;
 	if (httpd_req_async_handler_begin(req, &copy) != ESP_OK) return reply(req, "The Mini is busy. Try again.", NULL);
 	if (xQueueSend(upload_q, &copy, 0) != pdTRUE) {
@@ -352,6 +355,7 @@ static esp_err_t on_upload(httpd_req_t *req)
 
 static esp_err_t on_link(httpd_req_t *req)
 {
+	if (!web_auth_gate(req)) return ESP_FAIL;
 	char *body = web_read_body(req, 4096, NULL);
 	char url[600] = "", why[160] = "";
 	if (body) web_form_get(body, "url", url, sizeof(url));
@@ -364,6 +368,7 @@ static esp_err_t on_link(httpd_req_t *req)
 
 static esp_err_t on_ours(httpd_req_t *req)
 {
+	if (!web_auth_gate(req)) return ESP_FAIL;
 	char *body = web_read_body(req, 512, NULL);
 	free(body);
 	char why[160] = "";
@@ -383,6 +388,7 @@ static void restart_task(void *arg)
 
 static esp_err_t on_restart(httpd_req_t *req)
 {
+	if (!web_auth_gate(req)) return ESP_FAIL;
 	char *body = web_read_body(req, 1024, NULL);
 	char file[96] = "";
 	if (body) web_form_get(body, "file", file, sizeof(file));
@@ -406,6 +412,7 @@ static esp_err_t on_restart(httpd_req_t *req)
 
 static esp_err_t on_delete(httpd_req_t *req)
 {
+	if (!web_auth_gate(req)) return ESP_FAIL;
 	char *body = web_read_body(req, 1024, NULL);
 	char file[96] = "", undo[4] = "";
 	if (body) web_form_get(body, "file", file, sizeof(file)), web_form_get(body, "undo", undo, sizeof(undo));
@@ -681,6 +688,7 @@ static void copy_task(void *arg)
 
 static esp_err_t on_copy(httpd_req_t *req)
 {
+	if (!web_auth_gate(req)) return ESP_FAIL;
 	char q[200] = "", file[96] = "";
 	if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) httpd_query_key_value(q, "file", file, sizeof(file));
 	url_decode(file);
