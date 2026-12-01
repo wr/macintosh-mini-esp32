@@ -1,6 +1,6 @@
 # P4 interposer
 
-A 52 × 63.7 mm, 2-layer KiCad 10 board that joins the Waveshare 2.8" DPI LCD to the Waveshare ESP32-P4-NANO-WIFI6-DB inside the Maclock, in place of the jumper wires in [docs/wiring.md](../../docs/wiring.md), and links both to the Macintosh Mini's [main board](https://github.com/wr/macintosh-mini/tree/main/maclock-pcb), rev 2027.01, the board behind the screen that the Pi build uses too. It's plain wiring plus one resistor: the main board makes the 5 V supply from the clock's battery and carries the chips that read the dial, the buttons and the battery, so the P4 board reaches them over its own I2C bus. That leaves enough of the P4's pins for 15-bit colour.
+A 52.1 × 58.6 mm, 2-layer KiCad 10 board that joins the Waveshare 2.8" DPI LCD to the Waveshare ESP32-P4-NANO-WIFI6-DB inside the Maclock, in place of the jumper wires in [docs/wiring.md](../../docs/wiring.md), and links both to the Macintosh Mini's [main board](https://github.com/wr/macintosh-mini/tree/main/maclock-pcb), rev 2027.01, the board behind the screen that the Pi build uses too. It's plain wiring plus one resistor: the main board makes the 5 V supply from the clock's battery and carries the chips that read the dial, the buttons and the battery, so the P4 board reaches them over its own I2C bus. That leaves enough of the P4's pins for 15-bit colour.
 
 It needs firmware to match: see [What the firmware needs](#what-the-firmware-needs).
 
