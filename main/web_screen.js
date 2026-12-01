@@ -11,10 +11,10 @@
   var W = 640, H = 480, img = cx.createImageData(W, H), pal = new Uint8Array(768);
   var ws = null, using = false, cmdOn = false, ctl = false, queue = Promise.resolve();
   var ownScreen = false;
-  // Using the Mac carries over a reload of this tab (saving the settings reloads it)
+  // Using the Mac picks up again when the connection comes back (the Mini
+  // restarting); a page opened or reloaded starts out watching, until a click
   var wanted = false;
-  try { wanted = sessionStorage.getItem("using") === "1"; } catch (e) {}
-  function want(on) { wanted = on; try { sessionStorage.setItem("using", on ? "1" : ""); } catch (e) {} }
+  function want(on) { wanted = on; }
   var touch = matchMedia("(pointer: coarse)").matches;
   var WATCH = (touch ? "Tap" : "Click") + " to use your Mac";
   var TAKEN = "Your Mac is in use from another browser. " + (touch ? "Tap" : "Click") + " to use it here.";
