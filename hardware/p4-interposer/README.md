@@ -13,7 +13,7 @@ It's the ESP32 counterpart of the Pi build's [GPIO interposer](https://github.co
 - **Spacer:** J1 and J4 hold the P4 board firmly, but the interposer's top half is held off the screen only by J3 at the bottom. A printed post, stuck on the screen side with foam tape, rests on the back of the screen and stops the stack tipping toward it. See [`../p4-spacer/`](../p4-spacer/).
 - **P4 side:** J1 and J4, two 2×13 sockets, plug onto the P4 board's pin headers. The P4 board sits a quarter turn round with its parts facing the screen. Seen from inside the clock, its USB-C port and card slot are on the left, and its Ethernet and USB-A jacks are on the right, where the interposer is cut away so the jacks have room and a keyboard or mouse can plug in.
 - **Speaker:** plug the clock's speaker into the P4 board's own speaker header, not the main board's `Spkr` socket, which stays empty. The P4 board drives the speaker itself, so a speaker plugged into the main board gives a silent Mini. It isn't checked yet whether the speaker's 1.25 mm PicoBlade plug fits the P4 board's header.
-- The interposer's top edge is 0.8 mm above the top of the screen's board, and the P4 board's top edge is 0.8 mm below it, so the stack clears the handle in the clock's rear shell.
+- The interposer's top edge is 0.8 mm above the top of the screen's board, and the P4 board's top edge is 0.8 mm below it, so the stack clears the handle in the clock's rear shell (checked with a printed block in a real shell).
 - The spacing between the P4 board's two headers (46.5 mm, slightly off the 2.54 mm grid) comes from Waveshare's own layout drawing in its schematic PDF, and was checked against a real board with a 1:1 print.
 
 ## Connections
