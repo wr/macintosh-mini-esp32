@@ -483,7 +483,7 @@ static esp_err_t mac_page(httpd_req_t *req, const char *note, const char *bad_na
 	        "<meta name=\"color-scheme\" content=\"light\"><link rel=\"icon\" type=\"image/png\" href=\"/favicon.png\"><title>Macintosh Mini</title><style>%s%s</style></head><body>"
 	        "<div id=\"desk\"><div id=\"mac\"><div class=\"bezel\">"
 	        "<div id=\"shot\"><canvas id=\"scr\" width=\"640\" height=\"480\" tabindex=\"0\" aria-label=\"The Mac's screen\"></canvas>"
-	        "<div id=\"pill\"></div></div><div class=\"chin\"><span>Macintosh Mini</span><i></i></div></div>"
+	        "<div id=\"pill\"></div></div><div class=\"chin\"><i id=\"led\"></i></div></div>"
 	        /* The buttons under the screen, each with a line icon drawn for this page */
 	        "<div class=\"tools\"><button id=\"restart\" type=\"button\">" ICON "<path d=\"M13.2 8.6A5.3 5.3 0 1 1 11.6 4\"/><path d=\"M12.2 1.6v2.9H9.3\"/></svg>"
 	        "<span>Restart</span></button><button id=\"cmd\" type=\"button\">" ICON
@@ -550,7 +550,6 @@ static esp_err_t all_set_page(httpd_req_t *req)
 }
 
 static bool on_hotspot(httpd_req_t *req);
-static void setup_web_name(const char *name);
 
 static esp_err_t joined_page(httpd_req_t *req)
 {
@@ -872,18 +871,32 @@ static esp_err_t on_play(httpd_req_t *req)
 }
 
 /* The Mini's name changed: answer to it now, and tell the router at the next lease */
-static void setup_web_name(const char *name)
+void setup_web_name(const char *name)
 {
 	mdns_hostname_set(name);
 	net_set_hostname(name);
 	ESP_LOGI(TAG, "now %s.local", name);
 }
 
+/* Connections for browsers: each page's screen, and the connections browsers
+ * keep open for what they load next. The server needs 3 more of lwIP's sockets
+ * (one to listen on, two for its own messages); the rest are kept for the Mac's
+ * network, downloads and updates. When browsers want more, the server closes
+ * the connection used longest ago; a page's screen counts as used each time it
+ * gets something, at least every 2 s (web_screen.c), so idle ones go first.
+ * With lwIP's default 10 the server's 7 + 3 left none for anything else, so the
+ * Mac's AppleTalk socket alone made the pages stop loading when a few were open. */
+#define WEB_CONNECTIONS 16
+#if CONFIG_LWIP_MAX_SOCKETS < WEB_CONNECTIONS + 16
+#error "sdkconfig is older than sdkconfig.defaults: delete sdkconfig and build again"
+#endif
+
 void setup_web_start(void)
 {
 	static httpd_handle_t server;
 	if (server) return;
 	httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+	cfg.max_open_sockets = WEB_CONNECTIONS;
 	cfg.stack_size = 16384;	/* handlers make HTTPS requests (ROM links, chimes) */
 	cfg.uri_match_fn = httpd_uri_match_wildcard;
 	cfg.max_uri_handlers = 24;

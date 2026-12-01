@@ -11,13 +11,12 @@
   var W = 640, H = 480, img = cx.createImageData(W, H), pal = new Uint8Array(768);
   var ws = null, using = false, cmdOn = false, ctl = false, queue = Promise.resolve();
   var ownScreen = false;
-  // Using the Mac carries over a reload of this tab (saving the settings reloads it)
+  // Using the Mac picks up again when the connection comes back (the Mini
+  // restarting); a page opened or reloaded starts out watching, until a click
   var wanted = false;
-  try { wanted = sessionStorage.getItem("using") === "1"; } catch (e) {}
-  function want(on) { wanted = on; try { sessionStorage.setItem("using", on ? "1" : ""); } catch (e) {} }
+  function want(on) { wanted = on; }
   var touch = matchMedia("(pointer: coarse)").matches;
   var WATCH = (touch ? "Tap" : "Click") + " to use your Mac";
-  var TAKEN = "Your Mac is in use from another browser. " + (touch ? "Tap" : "Click") + " to use it here.";
   var LOST = "Can't reach your Mini. Trying again…";
   var RESTARTING = "Restarting…";
   // What Restart does, as the Mini says: "now" restarts it at once, "asks" asks
@@ -138,7 +137,7 @@
       if (s === "taken") want(false);
       cmdUp();
       mods = { 225: false, 226: false, 224: false };
-      show(ownScreen ? "" : s === "taken" ? TAKEN : WATCH);
+      show(ownScreen ? "" : WATCH);	// taken by another browser too: a click takes it back
     }
   }
 
@@ -146,6 +145,7 @@
   // closes the connection, so silence is how the page knows it's gone
   var heard = 0;
   function connect() {
+    if (ws || document.hidden) return;
     ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/screen");
     ws.binaryType = "arraybuffer";
     heard = performance.now();
@@ -154,6 +154,7 @@
       heard = performance.now();
       shot.classList.remove("lost");
       if (m.data === ".") return;
+      if (m.data === "d") { blink(); return; }
       if (typeof m.data !== "string") screen(m.data);
       else if (m.data.slice(0, 8) === "restart ") {
         restart = m.data.slice(8);
@@ -165,6 +166,14 @@
     };
     ws.onclose = lost;
   }
+  // The case's activity light: lit for a moment each time the Mini says the
+  // Mac's disk was busy ("d"), so it flickers while the disk works
+  var led = $("led"), ledOff = 0;
+  function blink() {
+    led.classList.add("on");
+    clearTimeout(ledOff);
+    ledOff = setTimeout(function () { led.classList.remove("on"); }, 80);
+  }
   function lost() {
     if (ws) { ws.onclose = ws.onmessage = null; try { ws.close(); } catch (e) {} ws = null; }
     using = false; mac.classList.remove("using"); cmdUp();
@@ -174,6 +183,19 @@
   }
   // 10 s, not less: a settings page fetching a chime holds up the server meanwhile
   setInterval(function () { if (ws && performance.now() - heard > 10000) lost(); }, 1000);
+
+  // A page out of sight (another tab, a phone asleep) lets go of the screen at
+  // once, before a phone stops it, so it doesn't keep one of the Mini's few
+  // connections; back in sight, it picks it up again, and the Mac too if it was
+  // using it
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) { connect(); return; }
+    if (!ws) return;
+    ws.onclose = ws.onmessage = null;
+    try { ws.close(); } catch (e) {}
+    ws = null;
+    using = false; mac.classList.remove("using"); cmdUp();
+  });
 
   function take() { send("use"); }
 

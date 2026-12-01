@@ -22,7 +22,8 @@
  *           Restart does, whenever that changes: "restart now" (restarts the
  *           Mini at once), "restart asks" (asks Mac OS first: applications
  *           quit and can ask to save), "restart busy" (Mac OS is restarting;
- *           Restart again restarts at once)
+ *           Restart again restarts at once); "d" (the Mac read or wrote its disk:
+ *           the case's activity light, at most every DISK_US)
  * From the page (text):
  *   use                take the Mac
  *   m X Y              pointer to (X, Y)
@@ -81,6 +82,7 @@ extern void mac_key(int code, bool down);
  * move lands where the pointer was. Let a move settle before the button changes. */
 #define SETTLE_US 40000
 #define QUIET_US 2000000	/* send "." after this long with nothing else */
+#define DISK_US 80000	/* "d" at most this often, while the disk is busy */
 #define MAX_W 640
 #define MAX_H 480
 #define RAW_MAX (10 + 768 + 4 * MAX_H + MAX_W * MAX_H * 2)
@@ -104,7 +106,7 @@ typedef struct {
 	uint32_t palette_version;
 	int bits, row_bytes;
 	bool rgb565;
-	int64_t next_at, sent_at;
+	int64_t next_at, sent_at, disk_at;
 } page_t;
 
 static page_t pages[MAX_PAGES];
@@ -370,8 +372,13 @@ static void send_in_server(void *arg)
 		FD_SET(job.fd, &w);
 		struct timeval now = {0, 0};
 		if (select(job.fd + 1, NULL, &w, NULL, &now) <= 0) job.result = BUSY;
-		else if (httpd_ws_send_frame_async(server, job.fd, &job.frame) == ESP_OK) job.result = SENT;
-		else {
+		else if (httpd_ws_send_frame_async(server, job.fd, &job.frame) == ESP_OK) {
+			job.result = SENT;
+			/* When browsers want more connections than the server keeps, it
+			 * closes the one used longest ago (setup_web.c): a page's live
+			 * screen counts as used, so an idle connection goes first */
+			httpd_sess_update_lru_counter(server, job.fd);
+		} else {
 			job.result = GONE;
 			httpd_sess_trigger_close(server, job.fd);
 		}
@@ -478,6 +485,10 @@ static void screen_task(void *arg)
 		bool have = video_web_frame(&fr);
 		int64_t now = esp_timer_get_time();
 		int restart = mac_link_restart_mode();
+		static uint32_t disk_was;
+		uint32_t disk = web_screen_disk_count();
+		bool disk_busy = disk != disk_was;
+		disk_was = disk;
 		bool any = false;
 		for (int i = 0; i < MAX_PAGES; i++) {
 			page_t *p = &pages[i];
@@ -495,6 +506,11 @@ static void screen_task(void *arg)
 			if (r == SENT && p->restart_said != restart) {	/* a busy page hears it next time */
 				int sent = send_frame(p, token, HTTPD_WS_TYPE_TEXT, (uint8_t *)restart_text[restart], strlen(restart_text[restart]));
 				if (sent == SENT) p->restart_said = (int8_t)restart;
+				if (sent == GONE) r = GONE;
+			}
+			if (r == SENT && disk_busy && now - p->disk_at >= DISK_US) {
+				int sent = send_frame(p, token, HTTPD_WS_TYPE_TEXT, (uint8_t *)"d", 1);
+				if (sent == SENT) p->disk_at = now;
 				if (sent == GONE) r = GONE;
 			}
 			if (r == SENT && have && now >= p->next_at) {

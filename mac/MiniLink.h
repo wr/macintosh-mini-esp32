@@ -53,6 +53,16 @@
  *        at once instead; p1 and p2 the Mac OS error then and where it
  *        happened, for the Mini's log. Once Mac OS has shut down, the Mini
  *        restarts itself.
+ *   'MN' the Mini's name on the network (its pages are at name.local): Str32,
+ *        then a pad byte. 34 bytes. A Mini from before replies with length 0.
+ *   'Mn' set the name, 4 characters a request: p0 where they go (0, 4, 8 ...,
+ *        in order), p1 and p2 two characters each, the first in the high byte.
+ *        A 0 character ends the name; the request with it sets the name.
+ *        Replies 0, or -50 (paramErr) for a name the Mini can't take (empty,
+ *        over 32, characters other than letters, numbers, hyphens, spaces and
+ *        underscores, or a hyphen at either end): then nothing changes. The
+ *        Mini cleans it as its settings page does ("Kitchen Mac" is
+ *        kitchen-mac); ask 'MN' for the name it took.
  *
  * Mini software already out there keeps sending these, so a new Mini answers
  * all of them the same way; new things are only ever added. On a Mac that
@@ -80,6 +90,8 @@ enum {
 	kSetBrightnessCall = 0x4D62,	/* 'Mb' */
 	kPlayChimeCall = 0x4D70,	/* 'Mp' */
 	kRestartingCall = 0x4D72,	/* 'Mr' */
+	kNameCall = 0x4D4E,	/* 'MN' */
+	kSetNameCall = 0x4D6E,	/* 'Mn' */
 	kLinkVersion = 1,
 
 	kHasBattery = 1,
@@ -273,6 +285,14 @@ static __attribute__((unused)) OSErr LinkControl2(short code, short value, short
 	short result = 0;
 	unsigned short n = 0;
 	OSErr err = LinkAsk(code, value, value2, 0, &result, sizeof(result), &n, kLinkTicks);
+	return err ? err : n >= 2 ? result : controlErr;
+}
+
+static __attribute__((unused)) OSErr LinkControl3(short code, short value, short value2, short value3)
+{
+	short result = 0;
+	unsigned short n = 0;
+	OSErr err = LinkAsk(code, value, value2, value3, &result, sizeof(result), &n, kLinkTicks);
 	return err ? err : n >= 2 ? result : controlErr;
 }
 

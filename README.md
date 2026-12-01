@@ -20,7 +20,7 @@ It's an experiment while the Raspberry Pi Zero 2 W is hard to buy. It works on a
 
 If the card can't be used as it is, the Mini offers to erase it. A card already set up by hand still works: the ROM as `ROM` and a disk image (`.hda`, `.dsk` or `.img`) in its top folder, with an optional `prefs` file of Basilisk II settings.
 
-Settings stay at `macintosh-mini.local` on your Wi-Fi. To join a different network, hold the left button for 10 seconds. Updates install themselves at the next start.
+Settings stay at `macintosh-mini.local` on your Wi-Fi, or at the name you give the Mini there. To join a different network, hold the left button for 10 seconds. Updates install themselves at the next start.
 
 ## Build and flash
 

@@ -18,6 +18,10 @@ extern "C" {
 void web_screen_register(httpd_handle_t server);
 bool web_screen_ready(void);	/* the Mac's screen exists: show it on the settings page */
 
+/* ---- from sys_esp32.cpp: the Mac's disk reads and writes so far, for the page's
+ * activity light (wraps) */
+uint32_t web_screen_disk_count(void);
+
 /* ---- from video_esp32.cpp */
 
 #define WEB_SCREEN_ROW_WORDS 15	/* one bit per row, 480 rows */
