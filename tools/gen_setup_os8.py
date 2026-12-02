@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Take the setup screen's fonts and Trash from Mac OS 8.1 itself, at build time.
+"""Take the setup screen's fonts, Trash and Apple logo from Mac OS 8.1 itself, at build time.
 
     python3 tools/gen_setup_os8.py OUT_DIR
 
 Writes OUT_DIR/setup_os8.h with Charcoal 12 and Geneva 9 and 12 as bitmap
-fonts, and the Trash icon. They come from the same Mac OS 8.1 disk every
+fonts, the Trash icon and the Apple menu's logo. They come from the same Mac OS 8.1 disk every
 Mini downloads (DISK_URL in main/downloads.h, checked against DISK_SHA256),
 so none of Apple's files are kept in this repository. The disk's zip is kept
 in ~/.cache/macintosh-mini-esp32 (or $MAC_MINI_CACHE) and only the few files
@@ -31,6 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FREETYPE_PY = "freetype-py==2.5.1"
 SIZES = (("charcoal", "Charcoal", 12), ("geneva12", "Geneva", 12), ("geneva9", "Geneva", 9))
 TRASH_ID = -3993
+APPLE_ID = -16386  # the Apple menu's logo, a 16x16 icon; the Appearance Extension's is the shaded one Mac OS 8 shows
 SPECIAL = {"…": 0xC9, "‘": 0xD4, "’": 0xD5, "“": 0xD2, "”": 0xD3, "•": 0xA5, "–": 0xD0, "—": 0xD1}
 CODES = list(range(32, 127)) + sorted(SPECIAL.values())
 
@@ -306,20 +307,28 @@ def panel(rgb):  # as video_esp32.cpp's rgb565(): 3 bits a channel
     return (r << 13) | (g << 8) | (b << 2)
 
 
-def trash(system):
-    icl8, mask = system["icl8"][TRASH_ID], system["ICN#"][TRASH_ID][128:]
+def icon(colour, mask, n):
+    """An n x n 8-bit icon and its 1-bit mask, as a panel palette and indices into it."""
     pal, palette, index, px = mac_palette(), [0], {}, []   # index 0 is transparent, not black
-    for y in range(32):
-        for x in range(32):
-            if not (mask[y * 4 + x // 8] >> (7 - x % 8)) & 1:
+    for y in range(n):
+        for x in range(n):
+            if not (mask[y * (n // 8) + x // 8] >> (7 - x % 8)) & 1:
                 px.append(0)
                 continue
-            c = panel(pal[icl8[y * 32 + x]])
+            c = panel(pal[colour[y * n + x]])
             if c not in index:
                 index[c] = len(palette)
                 palette.append(c)
             px.append(index[c])
     return palette, px
+
+
+def trash(system):
+    return icon(system["icl8"][TRASH_ID], system["ICN#"][TRASH_ID][128:], 32)
+
+
+def apple(appearance):
+    return icon(appearance["ics8"][APPLE_ID], appearance["ics#"][APPLE_ID][32:], 16)
 
 
 # ---------------------------------------------------------------- output
@@ -354,7 +363,8 @@ def main():
     if os.path.exists(out_path) and stamp in open(out_path).read():
         return
     disk = Disk(cached_zip())
-    forks = hfs_files(disk, [("System Folder", "System"), ("System Folder/Fonts", "Charcoal")])
+    forks = hfs_files(disk, [("System Folder", "System"), ("System Folder/Fonts", "Charcoal"),
+                             ("System Folder/Extensions", "Appearance Extension")])
     system = resources(forks[("System Folder", "System")])
     charcoal = resources(forks[("System Folder/Fonts", "Charcoal")])
     geneva = fond_ids(system["FOND"][3])  # family 3 is Geneva
@@ -368,13 +378,17 @@ def main():
             fonts[cname] = nfnt_glyphs(system.get("NFNT", {}).get(rid) or system["FONT"][rid])
     tpal, tpx = trash(system)
     o = ["/*\n * setup_os8.h - generated at build time by tools/gen_setup_os8.py; not kept in the repo.\n"
-         " *\n * Charcoal 12, Geneva 9 and 12, and the Trash, from Mac OS 8.1 (Apple's).\n */\n" + stamp + "\n"
+         " *\n * Charcoal 12, Geneva 9 and 12, the Trash and the Apple menu's logo, from Mac OS 8.1 (Apple's).\n */\n" + stamp + "\n"
          "#pragma once\n#include \"setup_img.h\"\n\n"]
     for cname, (glyphs, ascent, descent) in fonts.items():
         o.append(font_c(cname, glyphs, ascent, descent))
     o.append("static const uint16_t trash_pal[%d] = {%s};\n" % (len(tpal), ",".join("0x%04x" % v for v in tpal)))
     o.append("static const uint8_t trash_px[1024] = {%s};\n" % ",".join(map(str, tpx)))
     o.append("static const setup_img_t icon_trash = {32, 32, trash_px, trash_pal};\n\n")
+    apal, apx = apple(resources(forks[("System Folder/Extensions", "Appearance Extension")]))
+    o.append("static const uint16_t apple_pal[%d] = {%s};\n" % (len(apal), ",".join("0x%04x" % v for v in apal)))
+    o.append("static const uint8_t apple_px[256] = {%s};\n" % ",".join(map(str, apx)))
+    o.append("static const setup_img_t logo_apple = {16, 16, apple_px, apple_pal};\n\n")
     o.append("static const struct { const char *utf8; uint8_t mac; } setup_specials[] = {%s};\n" %
              ",".join('{"%s", 0x%02x}' % (k, v) for k, v in SPECIAL.items()))
     tmp = out_path + ".tmp"

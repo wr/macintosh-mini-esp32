@@ -9,10 +9,12 @@ if(gen_result)
     message(FATAL_ERROR "generating the 68k interpreter failed")
 endif()
 
-# The setup screen's Charcoal, Geneva and Trash, taken from Mac OS 8.1 itself
+# The setup screen's Charcoal, Geneva, Trash and Apple logo, taken from Mac OS 8.1 itself
 # at build time so none of Apple's files are kept here (downloads the disk once)
 set(OS8 ${CMAKE_BINARY_DIR}/setup_os8)
 idf_build_get_property(python PYTHON)
+# run it again when the script changes, not only when CMake is next configured
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/../tools/gen_setup_os8.py)
 execute_process(
     COMMAND ${python} ${CMAKE_CURRENT_LIST_DIR}/../tools/gen_setup_os8.py ${OS8}
     RESULT_VARIABLE os8_result)
