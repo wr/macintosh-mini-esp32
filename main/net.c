@@ -36,10 +36,12 @@ static const char *TAG = "net";
 #define NVS_NS "net"
 
 #define READY_BIT BIT0
+#define STARTED_BIT BIT1	/* the station is up, and what ESP-IDF asks the radio then is answered */
 static EventGroupHandle_t events;
 static bool radio_ok;
 static bool hotspot_on;
 static volatile bool updating_radio;	/* don't rejoin while the C5 is being updated */
+static volatile bool scanning;	/* the radio answers nothing else until a scan is over */
 static volatile bool connected;
 static volatile bool have_network;	/* a network is configured, so keep rejoining */
 static volatile int last_reason;	/* why the last join failed, or 0 */
@@ -68,6 +70,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
 	if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
 		if (have_network) esp_wifi_connect();
+		xEventGroupSetBits(events, STARTED_BIT);
 	} else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
 		wifi_event_sta_disconnected_t *e = (wifi_event_sta_disconnected_t *)data;
 		connected = false;
@@ -175,6 +178,10 @@ static void net_task(void *arg)
 		ESP_LOGI(TAG, "no Wi-Fi network saved");
 	}
 	esp_wifi_start();
+	/* Not ready until the station has started: ESP-IDF asks the radio for its address then, and
+	 * a scan begun first keeps that waiting past ESP-Hosted's 5 seconds. The late answer then
+	 * goes to the next request, and every answer after it is one behind: the scan lists nothing. */
+	xEventGroupWaitBits(events, STARTED_BIT, pdFALSE, pdTRUE, pdMS_TO_TICKS(5000));
 	radio_ok = true;
 	xEventGroupSetBits(events, READY_BIT);
 	vTaskDelete(NULL);
@@ -222,7 +229,7 @@ bool net_connected(void) { return connected; }
 bool net_connected_to(const char *ssid)
 {
 	wifi_ap_record_t ap;
-	return connected && esp_wifi_sta_get_ap_info(&ap) == ESP_OK &&
+	return connected && !scanning && esp_wifi_sta_get_ap_info(&ap) == ESP_OK &&
 	       strncmp((const char *)ap.ssid, ssid, sizeof(ap.ssid)) == 0;
 }
 
@@ -325,7 +332,11 @@ int net_scan(char names[][33], int max)
 	}
 	wifi_scan_config_t sc = {0};
 	int n = 0;
-	if (esp_wifi_scan_start(&sc, true) == ESP_OK) {
+	scanning = true;
+	esp_err_t err = esp_wifi_scan_start(&sc, true);
+	scanning = false;
+	if (err != ESP_OK) ESP_LOGW(TAG, "scan failed: %s", esp_err_to_name(err));
+	else {
 		uint16_t count = 30;
 		wifi_ap_record_t *recs = calloc(count, sizeof(*recs));
 		if (!recs) esp_wifi_clear_ap_list();
@@ -342,6 +353,7 @@ int net_scan(char names[][33], int max)
 			}
 		}
 		free(recs);
+		ESP_LOGI(TAG, "scan: %d networks", n);
 	}
 	if (!connected && was) {
 		have_network = true;
@@ -353,7 +365,7 @@ int net_scan(char names[][33], int max)
 bool net_signal(char *ssid, size_t size, int *rssi)
 {
 	wifi_ap_record_t ap;
-	if (!connected || updating_radio || esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return false;
+	if (!connected || updating_radio || scanning || esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return false;
 	strlcpy(ssid, (char *)ap.ssid, size);
 	*rssi = ap.rssi;
 	return true;
