@@ -16,10 +16,10 @@ extern "C" {
 
 /* Our Mac OS 8.1 disk on the Internet Archive. Keep in step with DISK_DL_* in
  * the Pi build's setup.sh (github.com/wr/macintosh-mini). */
-#define DISK_VERSION "2026.10.1"
+#define DISK_VERSION "2026.12"
 #define DISK_NAME "macos-8.1-basilisk-ii-" DISK_VERSION
 #define DISK_URL "https://archive.org/download/macos-8.1-basilisk-ii/" DISK_NAME ".zip"
-#define DISK_SHA256 "ce6ee4ba5294182535d20bf6639f64415376e4420b3473167803315e615c97fa"
+#define DISK_SHA256 "03b7e66ea6d4e5b166c918d98455cbb472899daaaba53297b62c5c26875f2ec6"
 #define DISK_ZIP_MB 52
 #define DISK_MB 1024
 
