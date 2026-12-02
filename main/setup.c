@@ -13,6 +13,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "setup.h"
+#include "audio_esp32.h"
 #include "board.h"
 #include "disks.h"
 #include "downloads.h"
@@ -223,17 +224,19 @@ static bool screen_for(setup_screen_t *s, const char *hotspot_name, bool just_jo
 			return true;
 		}
 		if (setup_state.join_error[0]) {
-			snprintf(text_buf, sizeof(text_buf), "Couldn't join “%s”. %s Join this network on your phone and try again.",
-			         setup_state.join_ssid, setup_state.join_error);
+			/* short: at the screen's size a long text leaves no room for what's under it */
+			snprintf(text_buf, sizeof(text_buf),
+			         strstr(setup_state.join_error, "password") ? "Wrong password for “%s”. Try again:" : "Couldn't reach “%s”. Try again:",
+			         setup_state.join_ssid);
 			s->text = text_buf;
 		} else {
-			s->text = "On your phone, join this Wi-Fi network, or scan the code.";
+			s->text = "Join this hotspot to set up your device:";
 		}
 		s->group = "Setup Network";
 		s->qr = wifi_qr_text;
 		s->rows[0].label = "Name:", s->rows[0].value = hotspot_name, s->rows[0].field = true;
 		s->rows[1].label = "Password:", s->rows[1].value = "None";
-		s->note = "The setup page opens on its own.";
+		s->note = "Then set up your Wi-Fi network from the captive portal.";
 		return true;
 	}
 	if (!ip) {
@@ -245,14 +248,14 @@ static bool screen_for(setup_screen_t *s, const char *hotspot_name, bool just_jo
 	if (board_card_state() == CARD_UNUSABLE && !setup_state.erase_declined) {
 		s->icon = "card";
 		s->title = "Set Up the SD Card";
-		s->text = "This card can't be used as it is. On a phone or computer, scan the code or open this address.";
+		s->text = "This card can't be used as it is. Open the configuration page:";
 		page_box(s, "Setup Page");
 		return true;
 	}
 	if (!setup_state.disk_ok && setup_state.disk_choice == SETUP_DISK_UNCHOSEN) {
 		s->icon = "disk";
 		s->title = "Choose a Disk";
-		s->text = "On a phone or computer, scan the code or open this address.";
+		s->text = "Open the configuration page:";
 		page_box(s, "Setup Page");
 		s->note = "Pick Mac OS 8.1, or bring your own disk image.";
 		return true;
@@ -260,7 +263,7 @@ static bool screen_for(setup_screen_t *s, const char *hotspot_name, bool just_jo
 	if (setup_own_disk_needed()) {
 		s->icon = "disk";
 		s->title = "Add Your Disk";
-		s->text = "On a phone or computer, scan the code or open this address.";
+		s->text = "Open the configuration page:";
 		page_box(s, "Setup Page");
 		s->note = "Upload a disk image, or paste a link to one.";
 		return true;
@@ -268,7 +271,7 @@ static bool screen_for(setup_screen_t *s, const char *hotspot_name, bool just_jo
 	if (!setup_state.rom_ok) {
 		s->icon = "rom";
 		s->title = "Add a ROM";
-		s->text = "On a phone or computer, scan the code or open this address.";
+		s->text = "Open the configuration page:";
 		page_box(s, "ROM Page");
 		s->note = "Upload a ROM file, or paste a link to one.";
 		return true;
@@ -276,7 +279,7 @@ static bool screen_for(setup_screen_t *s, const char *hotspot_name, bool just_jo
 	if (setup_state.settings_needed && !setup_state.settings_done) {
 		s->icon = "sound";
 		s->title = "Choose Settings";
-		s->text = "Pick a startup chime and time zone on your phone, or open this address on a computer.";
+		s->text = "Pick a startup chime and time zone:";
 		page_box(s, "Settings Page");
 		return true;
 	}
@@ -394,6 +397,7 @@ void setup_run(bool forced)
 
 	static screen_copy_t shown;
 	bool first = true, just_joined = false;
+	int sound = 0;	/* a sound owed once the screen says why: 1 Wi-Fi joined, -1 it couldn't */
 	int64_t join_started = 0, joined_at = 0;
 	for (;;) {
 		/* Wi-Fi from the phone: try it; save it once it works */
@@ -405,6 +409,7 @@ void setup_run(bool forced)
 				setup_state.joining = false;
 				setup_state.joined = true;
 				just_joined = true;
+				sound = 1;
 				joined_at = esp_timer_get_time();
 				ESP_LOGI(TAG, "joined %s", setup_state.join_ssid);
 			} else if ((reason && esp_timer_get_time() - join_started > 4000000) ||
@@ -415,6 +420,7 @@ void setup_run(bool forced)
 				         ? "The password didn't work."
 				         : "The Mini couldn't reach that network.");
 				setup_state.joining = false;
+				sound = -1;
 				join_started = 0;
 				/* Back to the old network, if there was one; else stop trying, or
 				 * every retry knocks the phone off the hotspot */
@@ -440,6 +446,8 @@ void setup_run(bool forced)
 			setup_screen_show(&shown.s);
 			first = false;
 		}
+		if (sound) audio_play_result(sound > 0);
+		sound = 0;
 		if (!more) break;
 		vTaskDelay(pdMS_TO_TICKS(250));
 	}

@@ -18,6 +18,8 @@
 #include "board.h"
 #include "audio_esp32.h"
 
+#include <math.h>
+
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -193,6 +195,28 @@ bool audio_play_chime(const char *path)
 done:
 	fclose(f);
 	return played;
+}
+
+/* Two notes made here, so nothing of Apple's is needed: each a sine that dies away. About a
+ * third of a second, and it returns when they've played. */
+void audio_play_result(bool good)
+{
+	if (!speaker_ok) return;
+	static const float notes[2][2] = {{311.1f, 233.1f}, {880.0f, 1318.5f}};	/* Hz: bad, good */
+	static int16 out[2 * 256];
+	const int len = BOARD_AUDIO_RATE * (good ? 150 : 200) / 1000;	/* frames a note */
+	for (int n = 0; n < 2; n++) {
+		float phase = 0, step = 2 * (float)M_PI * notes[good][n] / BOARD_AUDIO_RATE;
+		for (int at = 0; at < len;) {
+			int o = 0;
+			for (; o < 256 && at < len; o++, at++, phase += step) {
+				float fade = 1.0f - (float)at / len, start = at < 64 ? at / 64.0f : 1.0f;	/* no click */
+				int16 v = (int16)(sinf(phase) * fade * fade * start * 9000);
+				out[2 * o] = out[2 * o + 1] = v;
+			}
+			board_audio_write(out, o);
+		}
+	}
 }
 
 void audio_board_init(void)

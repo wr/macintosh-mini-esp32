@@ -1,14 +1,15 @@
 /*
  * setup_screen.c - the "Macintosh Mini Setup" window on the Mini's own screen
  *
- * Drawn as a Mac OS 8.1 program at the Mac's own size: menu bar, desktop with
- * the SD card and Trash, and one Platinum window laid out like the Mac OS 8
- * installer (step icon and name in a header, what to do, a box with the QR
- * code, dimmed buttons). The window, menu bar and buttons are drawn here;
- * icons drawn for this project are in setup_icons.h; Charcoal, Geneva and
- * the Trash come from Mac OS 8.1 at build time (setup_os8.h, made by
- * tools/gen_setup_os8.py). Drawn in RGB565 the way the panel shows colour,
- * then copied to the panel.
+ * Drawn as a Mac OS 8.1 program at twice the Mac's size, so it reads on the
+ * small panel: menu bar, desktop, and one Platinum window with the step's icon
+ * and name in a header, the QR code, and what to do beside it. SETUP_SCALE_HALVES
+ * picks the size; at the Mac's own size the layout is the Mac OS 8 installer's,
+ * with the SD card and Trash on the desktop and dimmed buttons. The window,
+ * menu bar and buttons are drawn here; icons drawn for this project are in
+ * setup_icons.h; Charcoal, Geneva, the Trash and the Apple logo come from
+ * Mac OS 8.1 at build time (setup_os8.h, made by tools/gen_setup_os8.py).
+ * Drawn in RGB565 the way the panel shows colour, then copied to the panel.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -25,8 +26,14 @@
 #include "esp_heap_caps.h"
 #include "qrcode.h"
 
-#define W BOARD_SCREEN_W
-#define H BOARD_SCREEN_H
+/* How large the screen is drawn, in halves: 2 is the Mac's own size, laid out as on a 640x480
+ * Mac; 3 (1.5x, drawn 427x320) and 4 (2x, drawn 320x240) have a layout of their own
+ * (render_big) and are stretched to the panel, 1.5x by blending neighbouring pixels. */
+#define SETUP_SCALE_HALVES 4
+/* The menu bar's logo: 0 this project's own, 1 the Apple menu's from Mac OS 8.1 (setup_os8.h) */
+#define SETUP_APPLE_LOGO 1
+#define W ((BOARD_SCREEN_W * 2 + SETUP_SCALE_HALVES - 1) / SETUP_SCALE_HALVES)
+#define H (BOARD_SCREEN_H * 2 / SETUP_SCALE_HALVES)
 
 /* grey levels as the panel shows them: 3 bits a channel, see video_esp32.cpp */
 #define LV(k) ((uint16_t)(((k) << 13) | ((k) << 8) | ((k) << 2)))
@@ -43,11 +50,12 @@
 #define WIN_W 470
 #define WIN_H 342
 
-static uint16_t *canvas;
+static uint16_t *canvas;	/* BOARD_SCREEN_W wide; drawn in its top left W x H, then doubled to fill it */
+static bool hidden;	/* draw nothing: for measuring text */
 
 static inline void put(int x, int y, uint16_t c)
 {
-	if ((unsigned)x < W && (unsigned)y < H) canvas[y * W + x] = c;
+	if ((unsigned)x < W && (unsigned)y < H && !hidden) canvas[y * BOARD_SCREEN_W + x] = c;
 }
 
 static void fill(int x, int y, int w, int h, uint16_t c)
@@ -281,17 +289,18 @@ static void menubar(const char *clock)
 	fill(0, 19, W, 1, BLACK);
 	corner(0, 1, WHITE);
 	corner(W - 1, -1, LV(5));
-	blit(&logo, 14, 4);
+	if (SETUP_APPLE_LOGO) blit(&logo_apple, 13, 1);
+	else blit(&logo, 14, 4);
 	int x = draw_text(&setup_charcoal, 43, 14, "File", BLACK) + 14;
 	draw_text(&setup_charcoal, x, 14, "Edit", BLACK);
-	blit(&small_mac, 608, 2);
-	if (clock) draw_text(&setup_charcoal, 594 - text_w(&setup_charcoal, clock), 14, clock, BLACK);
+	blit(&small_mac, W - 32, 2);
+	if (clock) draw_text(&setup_charcoal, W - 46 - text_w(&setup_charcoal, clock), 14, clock, BLACK);
 }
 
 static void desktop(void)
 {
 	for (int y = 20; y < H; y++)
-		for (int x = 0; x < W; x++) canvas[y * W + x] = ((x + y) & 1) ? LV(4) : LV(5);
+		for (int x = 0; x < W; x++) put(x, y, ((x + y) & 1) ? LV(4) : LV(5));
 }
 
 static void desktop_icon(const setup_img_t *im, int x, int y, const char *label)
@@ -376,8 +385,108 @@ static const setup_img_t *step_icon(const char *name)
 	return &icon_wifi;
 }
 
+/* The same steps drawn larger: the window fills the screen, the code sits on the left with the
+ * words beside it, and there are no desktop icons. At 1.5x there is room for the dimmed buttons
+ * and a larger code; at 2x there isn't, and the window leaves a strip of desktop round it. */
+static void render_big(const setup_screen_t *s)
+{
+	desktop();
+	menubar(s->clock);
+	int b[4];
+	/* at 2x a strip of desktop shows all round the window */
+	bool roomy = H >= 320;
+	if (roomy) window(2, 22, W - 5, H - 25, s->window ? s->window : "Macintosh Mini Setup", b);
+	else window(10, 28, W - 21, H - 38, s->window ? s->window : "Macintosh Mini Setup", b);
+	int cx0 = b[0], cy0 = b[1], cx1 = b[2], cy1 = b[3];
+
+	blit(step_icon(s->icon), cx0 + 12, cy0 + 6);
+	if (s->title) draw_text(&setup_charcoal, cx0 + 60, cy0 + 27, s->title, BLACK);
+	help_button(cx1 - 34, cy0 + 11);
+	fill(cx0 + 1, cy0 + 44, cx1 - cx0 - 1, 1, LV(2));
+
+	/* the words: beside the code when there is one, else across the window */
+	int qr = s->group && s->qr ? (roomy ? 168 : 112) : 0;
+	int fx = qr ? cx0 + 10 + qr + 10 : cx0 + 14, fw = cx1 - (qr ? 10 : 14) - fx;
+	if (qr) qr_well(s->qr, cx0 + 10, cy0 + (roomy ? 54 : 52), qr);
+	int bottom = cy1 - 4;
+	if (s->download != SETUP_NONE && roomy) {
+		draw_text(&setup_geneva9, cx0 + 14, cy1 - 26, s->download_label ? s->download_label : "Downloading Mac OS 8.1…", BLACK);
+		progress(cx0 + 14, cy1 - 20, 180, 12, s->download);
+	} else if (s->download != SETUP_NONE) {
+		draw_text(&setup_geneva9, fx, cy1 - 20, s->download_label ? s->download_label : "Downloading Mac OS 8.1…", BLACK);
+		progress(fx, cy1 - 15, fw, 10, s->download);
+		bottom = cy1 - 32;
+	}
+	if (roomy) bottom = cy1 - 44;	/* above the buttons */
+	int y = cy0 + 64;
+	if (s->text) y = para(&setup_charcoal, fx, y, s->text, fw, 15, BLACK);
+	y -= 8;
+	if (s->group) {
+		for (int i = 0; i < SETUP_SCREEN_ROWS; i++) {
+			const char *v = s->rows[i].value;
+			if (!s->rows[i].label || !s->rows[i].field || !v || y + 22 > bottom) continue;
+			const setup_mfont_t *f = text_w(&setup_geneva12, v) > fw - 10 ? &setup_geneva9 : &setup_geneva12;
+			well(fx, y, fw, 22);
+			draw_text(f, fx + 5, y + 15, v, BLACK);
+			y += 28;
+		}
+		if (s->note) {	/* only if all of it fits */
+			hidden = true;
+			int end = para(&setup_geneva9, fx, y + 8, s->note, fw, 12, BLACK);
+			hidden = false;
+			if (end - 12 <= bottom) para(&setup_geneva9, fx, y + 8, s->note, fw, 12, BLACK);
+		}
+	}
+
+	if (s->install != SETUP_NONE) {
+		int x0 = cx0 + 14, x1 = cx1 - 14;
+		int x = draw_text(&setup_charcoal, x0, cy0 + 104, "Reading from: ", BLACK);
+		draw_text(&setup_geneva12, x, cy0 + 104, s->from ? s->from : "Internet Archive", BLACK);
+		fill(x0, cy0 + 114, x1 - x0, 1, LV(4)), fill(x0, cy0 + 115, x1 - x0, 1, WHITE);
+		if (s->status) draw_text(&setup_geneva12, x0, cy0 + 136, s->status, BLACK);
+		progress(x0, cy0 + 144, x1 - x0, 14, s->install);
+	}
+
+	if (!roomy || s->no_buttons) return;
+	int right = cx1 - 14, by = cy1 - 34;
+	int wc = button_w("Continue"), wg = button_w("Go Back");
+	button(right - wc - 7, by, "Continue", true, false);
+	button(right - wc - 7 - 12 - wg, by, "Go Back", false, false);
+}
+
+/* The average of two or four pixels, in the 3 bits a channel everything here is drawn in. The
+ * panel shows a fourth bit of green: averaging the RGB565 values sets it where red and blue
+ * have no bit to match, and every blended edge comes out tinted. */
+static inline uint16_t mix(uint16_t a, uint16_t b, uint16_t c, uint16_t d)
+{
+	unsigned r = (a >> 13) + (b >> 13) + (c >> 13) + (d >> 13);
+	unsigned g = ((a >> 8) & 7) + ((b >> 8) & 7) + ((c >> 8) & 7) + ((d >> 8) & 7);
+	unsigned bl = ((a >> 2) & 7) + ((b >> 2) & 7) + ((c >> 2) & 7) + ((d >> 2) & 7);
+	return RGB3((r + 2) / 4, (g + 2) / 4, (bl + 2) / 4);
+}
+
+/* Stretch what was drawn in the canvas's top left to all of it. Each panel pixel is the drawn
+ * pixel under it; at 1.5x every third one lies between two and is their average. From the end
+ * back, so no drawn pixel is overwritten before it's read. */
+static void stretch(void)
+{
+	const int n = SETUP_SCALE_HALVES;
+	for (int y = BOARD_SCREEN_H - 1; y >= 0; y--) {
+		int sy = y * 2 / n, sy1 = (n == 3 && y % 3 == 1) ? sy + 1 : sy;
+		for (int x = BOARD_SCREEN_W - 1; x >= 0; x--) {
+			int sx = x * 2 / n, sx1 = (n == 3 && x % 3 == 1) ? sx + 1 : sx;
+			const uint16_t *a = canvas + sy * BOARD_SCREEN_W, *b = canvas + sy1 * BOARD_SCREEN_W;
+			canvas[y * BOARD_SCREEN_W + x] = mix(a[sx], a[sx1], b[sx], b[sx1]);
+		}
+	}
+}
+
 static void render(const setup_screen_t *s)
 {
+	if (SETUP_SCALE_HALVES > 2) {
+		render_big(s);
+		return;
+	}
 	desktop();
 	menubar(s->clock);
 	if (s->card) desktop_icon(&icon_card, 576, 24, "SD Card");
@@ -440,15 +549,16 @@ static void render(const setup_screen_t *s)
 
 void setup_screen_show(const setup_screen_t *s)
 {
-	if (!canvas) canvas = heap_caps_malloc(W * H * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+	if (!canvas) canvas = heap_caps_malloc(BOARD_SCREEN_W * BOARD_SCREEN_H * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
 	uint16_t *panel = board_lcd_framebuffer();
 	if (!canvas || !panel) return;
 	render(s);
+	if (SETUP_SCALE_HALVES > 2) stretch();
 	/* The panel is portrait: Mac row y is panel column (PANEL_W - 1 - y). */
-	for (int y = 0; y < H; y++) {
+	for (int y = 0; y < BOARD_SCREEN_H; y++) {
 		uint16_t *p = panel + (BOARD_PANEL_W - 1 - y);
-		const uint16_t *row = canvas + y * W;
-		for (int x = 0; x < W; x++, p += BOARD_PANEL_W) *p = row[x];
+		const uint16_t *row = canvas + y * BOARD_SCREEN_W;
+		for (int x = 0; x < BOARD_SCREEN_W; x++, p += BOARD_PANEL_W) *p = row[x];
 	}
 	board_lcd_flush(0, BOARD_PANEL_H);
 }

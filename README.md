@@ -58,7 +58,7 @@ idf.py set-target esp32p4
 idf.py -p /dev/cu.usbmodem* flash
 ```
 
-The build compiles the 68k interpreter from Basilisk II's sources, which takes a few minutes the first time. It also downloads the same Mac OS 8.1 disk the Mini uses (52 MB, kept in `~/.cache/macintosh-mini-esp32`) to take the setup screen's fonts and Trash icon from it, so the first build needs an internet connection. It also installs [freetype-py](https://pypi.org/project/freetype-py/) into the build folder if your Python doesn't have it.
+The build compiles the 68k interpreter from Basilisk II's sources, which takes a few minutes the first time. It also downloads the same Mac OS 8.1 disk the Mini uses (52 MB, kept in `~/.cache/macintosh-mini-esp32`) to take the setup screen's fonts, Trash icon and Apple logo from it, so the first build needs an internet connection. It also installs [freetype-py](https://pypi.org/project/freetype-py/) into the build folder if your Python doesn't have it.
 
 The board's USB-C port carries its log and a small control link. [`tools/mac.py`](tools/mac.py) uses it to take screenshots and click or type on the Mac, so you can work on it without a screen:
 
@@ -85,4 +85,4 @@ Copyright © 2026 Wells Riley.
 - **Hardware** (the [interposer](hardware/p4-interposer/) and the [spacer](hardware/p4-spacer/)): [CERN-OHL-S-2.0](./LICENSES/CERN-OHL-S-2.0.txt)
 - **Software** (everything else): [GPL-2.0-or-later](./LICENSE), like Basilisk II, which is in `third_party/macemu` as a git submodule
 
-The setup screen's Charcoal and Geneva fonts and its Trash icon are Apple's, from Mac OS 8.1. They aren't in this repository; the build reads them from the Mac OS 8.1 disk.
+The setup screen's Charcoal and Geneva fonts, its Trash icon and its Apple logo are Apple's, from Mac OS 8.1. They aren't in this repository; the build reads them from the Mac OS 8.1 disk.
