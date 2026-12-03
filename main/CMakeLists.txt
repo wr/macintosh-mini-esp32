@@ -35,6 +35,8 @@ set(OURS
     board_audio.c
     net.c
     board_controls.c
+    controls_logic.c
+    board_i2c.c
     board_card.c
     board_lcd.c
     setup.c

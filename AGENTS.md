@@ -52,7 +52,8 @@ main/mac_pause.h         holding the Mac still while its disks are copied or cha
 main/prefs_esp32.cpp     settings file on the card (Basilisk II prefs format), defaults
 main/timer_esp32.cpp     the Mac's clocks, and the 68k's rest while Mac OS is idle (mac_busy.h)
 main/control.cpp         USB control link: screenshots, mouse, keys
-main/board_*.c           the NANO's screen port, card slot, codec, dial and buttons
+main/board_*.c           the NANO's screen port, card slot, codec, I2C bus, dial and buttons
+main/controls_logic.c    what the dial's and buttons' levels mean: brightness steps, presses, holds
 main/net.c               Wi-Fi through the C5, setup hotspot, clock, C5 firmware update
 main/setup.c             setup before the Mac starts: card, Wi-Fi, ROM, a disk (Mac OS 8.1 or one
                          of the owner's), settings
@@ -95,10 +96,12 @@ hardware/p4-spacer/      printed post that stops the interposer tipping toward t
 ```
 
 ## Tests
-- `tests/run.sh` builds each `tests/test_*.c` with `main/disks.c` and `main/downloads.c` and runs it
+- `tests/run.sh` builds each `tests/test_*.c` with `main/disks.c`, `main/downloads.c` and
+  `main/controls_logic.c` and runs it
   with the compiler's address and undefined-behaviour checkers on. Covered: a disk coming in (raw,
   DiskCopy 4.2, zip, the browser's compression, every refusal), the disk list and startup disk,
-  mounting, deleting at the next start, and checking a ROM. Nothing else has tests yet.
+  mounting, deleting at the next start, checking a ROM, and the dial and buttons (turns, bounce,
+  presses and holds; not the chip itself). Nothing else has tests yet.
 - To test another file from `main/`, add it to the compile line in `run.sh` and give `tests/stubs/`
   whatever ESP-IDF header it needs. A test that changes how the firmware's code is written is the
   wrong way round: the one exception is `BOARD_CARD_DIR`, which the tests set to a folder.
@@ -132,8 +135,13 @@ hardware/p4-spacer/      printed post that stops the interposer tipping toward t
 - Screen: `pclk_active_neg` is 0. With 1 the panel reads the colour lines as they change, which
   shows as pink greys and noise in one-pixel patterns. The control link's `lines`, `ramp` and `bars`
   commands draw test pictures for this and for a wrong colour wire.
-- Dial and buttons: on rev 2027.01 they sit behind the main board's TCA9554 (I2C 0x20, INT on
-  GPIO 6). `board_controls.c` doesn't read it yet (`CONTROLS_WIRED` 0), so they do nothing.
+- Dial and buttons: on rev 2027.01 they sit behind the main board's TCA9554 (an input chip, I2C
+  0x20, on the bus the codec uses: `board_i2c.c`). The chip pulls INT (GPIO 6) low when one changes
+  and lets go when it's read, so `board_controls.c` reads it then, and every 100 ms in case. What
+  the levels mean (dial steps, debounce, the 10-second hold) is in `controls_logic.c`, which has no
+  hardware in it. Without the chip (a P4 board alone) they do nothing and it's looked for every 2 s.
+  Asleep, the dial and left button are made outputs so only the right button wakes the board.
+  Not yet tried on a rev 2027.01 main board: none exists yet.
 - The Mac OS software (Maclock Status and Maclock Setup) lives in github.com/wr/maclock-software,
   with `MiniLink.h`, the requests and replies it uses, and its releases carry `Maclock.sit`. It
   writes requests to the modem port and reads the replies; the

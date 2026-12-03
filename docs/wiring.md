@@ -40,7 +40,7 @@ The screen timing comes from Waveshare's own Raspberry Pi overlays: 480 × 640 v
 
 ## The link to the main board
 
-The main board rev 2027.01 has a 10-pin `Link` header. GPIO 24 and 25 are the P4's own USB serial port, which the rear USB-C socket reaches through the link; the dial and buttons sit behind the main board's TCA9554 on I2C. The firmware doesn't read that chip yet, so for now the dial and buttons do nothing.
+The main board rev 2027.01 has a 10-pin `Link` header. GPIO 24 and 25 are the P4's own USB serial port, which the rear USB-C socket reaches through the link; the dial and buttons sit behind the main board's TCA9554 on I2C. The firmware reads that chip (0x20) on GPIO 7 and 8 whenever its INT line on GPIO 6 goes low.
 
 | Signal | Link pin | Board header and pin | Board GPIO |
 |---|---|---|---|
