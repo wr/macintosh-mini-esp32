@@ -125,9 +125,15 @@ hardware/p4-spacer/      printed post that stops the interposer tipping toward t
 - Screen: when PSRAM can't keep up, the panel runs dry (an underrun) and the picture rolls for good.
   ESP-IDF only restarts the scan for this on the S3, so `board_lcd.c` checks for an underrun at
   each frame end and restarts the panel in that vertical blank.
-- Screen: 10-bit colour (RGB565 frame buffer, low bits left unwired) so GPIO 6, 20, 21, 36 are free
-  for the buttons and dial and GPIO 2, 26 carry VSYNC, HSYNC. The panel needs both syncs: without
+- Screen: 13-bit colour (RGB565 frame buffer, low bits left unwired), the pin map of the P4
+  interposer for the main board rev 2027.01 (`docs/wiring.md`). GPIO 24, 25 stay free: they are the
+  P4's own USB serial port, which the rear USB-C socket reaches. The panel needs both syncs: without
   them it keeps its backlight off.
+- Screen: `pclk_active_neg` is 0. With 1 the panel reads the colour lines as they change, which
+  shows as pink greys and noise in one-pixel patterns. The control link's `lines`, `ramp` and `bars`
+  commands draw test pictures for this and for a wrong colour wire.
+- Dial and buttons: on rev 2027.01 they sit behind the main board's TCA9554 (I2C 0x20, INT on
+  GPIO 6). `board_controls.c` doesn't read it yet (`CONTROLS_WIRED` 0), so they do nothing.
 - The Mac OS software (Maclock Status and Maclock Setup) lives in github.com/wr/maclock-software,
   with `MiniLink.h`, the requests and replies it uses, and its releases carry `Maclock.sit`. It
   writes requests to the modem port and reads the replies; the

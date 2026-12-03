@@ -28,7 +28,7 @@ It's an experiment. It works on a bench; it isn't a finished Mini yet.
 
 Wire the screen, dial and buttons as in [docs/wiring.md](docs/wiring.md).
 
-The [P4 interposer](hardware/p4-interposer/) is a plug-in board for the same connections. It plugs onto the 8-pin header of the Macintosh Mini's main board, rev 2027.01, which runs the P4 board from the clock's battery and reads the dial, buttons and battery. Both are designed but not built yet.
+The [P4 interposer](hardware/p4-interposer/) is a plug-in board for the same connections. It plugs onto the 10-pin header of the Macintosh Mini's main board, rev 2027.01, which passes on 5 V and the rear USB-C socket's data from the power board and reads the dial and buttons. Both are designed but not built yet.
 
 ## Step 2: Install the software
 

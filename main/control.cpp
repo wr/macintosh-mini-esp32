@@ -17,6 +17,8 @@
  *   chime             play the startup chime, downloading the chosen one if it
  *                     isn't on the card; "@ERR why" if there's nothing to play
  *   bars              60 s of colour stripes on the screen, one per colour wire
+ *   lines             120 s of one-pixel lines, upright and flat, to show wires too slow for the clock
+ *   ramp              120 s of grey, red, green and blue ramps, to show a bad colour wire
  *   wirecheck         which screen wires land on ground or a supply (restarts)
  *   press 1|2|3       act as if SW1 (shut down) or SW2 (restart) was pressed, or SW2 held 10 s (setup)
  *   pintest on|off    log "@PIN ..." when the dial or button pins change, instead of acting
@@ -363,16 +365,17 @@ static void handle(char *line)
 		return;
 	}
 	else if (strcmp(line, "bars") == 0) {
-		/* Twelve stripes, top to bottom on the Mac's screen: black, white, then each
-		 * wired colour line on its own (R5 R4 R3, G5 G4 G3 G2, B5 B4 B3). 60 s. */
+		/* Fifteen stripes, top to bottom on the Mac's screen: black, white, then each
+		 * wired colour line on its own (R5 R4 R3 R2, G5 G4 G3 G2 G1, B5 B4 B3 B2). 60 s. */
 		extern volatile bool video_hold;
-		static const uint16 bars[12] = {0x0000, 0xffff, 1 << 15, 1 << 14, 1 << 13, 1 << 10, 1 << 9, 1 << 8, 1 << 7, 1 << 4, 1 << 3, 1 << 2};
+		static const uint16 bars[15] = {0x0000, 0xffff, 1 << 15, 1 << 14, 1 << 13, 1 << 12, 1 << 10, 1 << 9,
+		                                1 << 8, 1 << 7, 1 << 6, 1 << 4, 1 << 3, 1 << 2, 1 << 1};
 		uint16 *panel = board_lcd_framebuffer();
 		if (panel) {
 			video_hold = true;
 			vTaskDelay(pdMS_TO_TICKS(100));
 			for (int y = 0; y < BOARD_SCREEN_H; y++) {
-				uint16 c = bars[y * 12 / BOARD_SCREEN_H];
+				uint16 c = bars[y * 15 / BOARD_SCREEN_H];
 				uint16 *p = panel + (BOARD_PANEL_W - 1 - y);
 				for (int x = 0; x < BOARD_SCREEN_W; x++, p += BOARD_PANEL_W) *p = c;
 			}
@@ -383,13 +386,64 @@ static void handle(char *line)
 		}
 		return;
 	}
+	else if (strcmp(line, "ramp") == 0) {
+		/* Four bands, top to bottom on the Mac's screen: grey, red, green, blue, each
+		 * rising in 32 steps from left to right. A colour wire that is off, stuck or
+		 * swapped shows as a band that doesn't rise evenly, or a grey that isn't grey. 120 s. */
+		extern volatile bool video_hold;
+		uint16 *panel = board_lcd_framebuffer();
+		if (panel) {
+			video_hold = true;
+			vTaskDelay(pdMS_TO_TICKS(100));
+			for (int y = 0; y < BOARD_SCREEN_H; y++) {
+				int band = y * 4 / BOARD_SCREEN_H;
+				uint16 *p = panel + (BOARD_PANEL_W - 1 - y);
+				for (int x = 0; x < BOARD_SCREEN_W; x++, p += BOARD_PANEL_W) {
+					int i = x * 32 / BOARD_SCREEN_W;
+					uint16 r = i << 11, g = ((i << 1) | (i >> 4)) << 5, b = i;
+					*p = band == 0 ? (r | g | b) : band == 1 ? r : band == 2 ? g : b;
+				}
+			}
+			board_lcd_flush(0, BOARD_PANEL_H);
+			out("@OK\n", 4);
+			vTaskDelay(pdMS_TO_TICKS(120000));
+			video_hold = false;
+		}
+		return;
+	}
+	else if (strcmp(line, "lines") == 0) {
+		/* Four bands, top to bottom on the Mac's screen: white, red, green, blue, each drawn
+		 * as one-pixel lines with black between. In the left half the lines stand upright,
+		 * so the colour wires change once per panel row; in the right half they lie flat, so
+		 * the wires change at every pixel. Both halves should look alike: a half that is
+		 * tinted or dimmer shows wires too slow for the pixel clock. 120 s. */
+		extern volatile bool video_hold;
+		static const uint16 on[4] = {0xffff, 0xf800, 0x07e0, 0x001f};
+		uint16 *panel = board_lcd_framebuffer();
+		if (panel) {
+			video_hold = true;
+			vTaskDelay(pdMS_TO_TICKS(100));
+			for (int y = 0; y < BOARD_SCREEN_H; y++) {
+				uint16 c = on[y * 4 / BOARD_SCREEN_H];
+				uint16 *p = panel + (BOARD_PANEL_W - 1 - y);
+				for (int x = 0; x < BOARD_SCREEN_W; x++, p += BOARD_PANEL_W)
+					*p = ((x < BOARD_SCREEN_W / 2 ? x : y) & 1) ? c : 0;
+			}
+			board_lcd_flush(0, BOARD_PANEL_H);
+			out("@OK\n", 4);
+			vTaskDelay(pdMS_TO_TICKS(120000));
+			video_hold = false;
+		}
+		return;
+	}
 	else if (strcmp(line, "wirecheck") == 0) {
 		/* Which screen wires land on ground or a supply at the screen end. Takes the
 		 * pins from the screen, so the board restarts afterwards. */
-		static const int pins[] = {47, 48, 46, 2, 3, 4, 5, 22, 23, 24, 25, 26, 27, 32, 33};
-		static const char *names[] = {"PCLK", "DE", "BL", "VSYNC", "B3", "B4", "B5", "G2", "G3", "G4", "G5", "HSYNC", "R3", "R4", "R5"};
+		static const int pins[] = {26, 36, 3, 23, 5, 27, 22, 21, 48, 32, 4, 0, 33, 1, 2, 20, 47, 46};
+		static const char *names[] = {"PCLK", "DE", "BL", "VSYNC", "HSYNC", "B2", "B3", "B4", "B5", "G1", "G2", "G3", "G4", "G5",
+		                              "R2", "R3", "R4", "R5"};
 		char r[96];
-		for (int i = 0; i < 15; i++) {
+		for (int i = 0; i < 18; i++) {
 			gpio_reset_pin((gpio_num_t)pins[i]);
 			gpio_set_direction((gpio_num_t)pins[i], GPIO_MODE_INPUT);
 			gpio_set_pull_mode((gpio_num_t)pins[i], GPIO_PULLUP_ONLY);
