@@ -1,5 +1,5 @@
 /*
- * board_audio.c - the NANO's speaker: ES8311 codec on I2C (GPIO 7/8) and
+ * board_audio.c - the NANO's speaker: ES8311 codec on I2C (board_i2c.c) and
  * I2S (MCLK 13, BCLK 12, LRCK 10, DOUT 9), NS4150B amp switched by GPIO 53.
  *
  * Output is 16-bit stereo at 22050 Hz (see BOARD_AUDIO_RATE).
@@ -7,8 +7,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "board.h"
+#include "board_i2c.h"
 
-#include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
@@ -16,8 +16,6 @@
 
 static const char *TAG = "audio";
 
-#define PIN_I2C_SDA 7
-#define PIN_I2C_SCL 8
 #define PIN_MCLK 13
 #define PIN_BCLK 12
 #define PIN_LRCK 10
@@ -28,19 +26,8 @@ static esp_codec_dev_handle_t codec;
 
 bool board_audio_init(void)
 {
-	i2c_master_bus_config_t bus_cfg = {
-		.i2c_port = I2C_NUM_0,
-		.sda_io_num = PIN_I2C_SDA,
-		.scl_io_num = PIN_I2C_SCL,
-		.clk_source = I2C_CLK_SRC_DEFAULT,
-		.glitch_ignore_cnt = 7,
-		.flags.enable_internal_pullup = true,
-	};
-	i2c_master_bus_handle_t bus;
-	if (i2c_new_master_bus(&bus_cfg, &bus) != ESP_OK) {
-		ESP_LOGE(TAG, "I2C bus failed");
-		return false;
-	}
+	i2c_master_bus_handle_t bus = board_i2c_bus();
+	if (!bus) return false;
 
 	i2s_chan_handle_t tx;
 	i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
