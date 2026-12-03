@@ -5792,16 +5792,6 @@
 		)
 		(uuid "dc75b885-8e1e-439f-a40c-62c13554cb12")
 	)
-	(text "J2: plugs straight onto the main board's (rev 2027.02) 10-pin J4 Link header.\nOn the board J2 is turned round to face J4: pin 1 (D+) is on the right, seen from the screen side.\nPins 1/2 USB D+/D-: from the rear USB-C port by way of the main board, to GPIO 25/24, the P4's own\nUSB serial port (flashing and the log). Not yet tried on a board.\nSDA/SCL: the P4 board's own I2C bus (GPIO 7/8, its 2.2k pull-ups), shared with its audio codec (0x18).\nOn the main board: TCA9554 (0x20) reads the dial and buttons.\nINT: the TCA9554's open-drain interrupt, pulled up by R1 (the main board has none), to GPIO 6.\n+5V: from the rear USB-C port by way of the main board.\nPin 10 AUDIO: not connected; the P4 board drives its own speaker."
-		(at 281.94 63.5 0)
-		(effects
-			(font
-				(size 1.27 1.27)
-			)
-			(justify left)
-		)
-		(uuid "836131ef-bb0c-4501-b150-4e3a5a4c10bc")
-	)
 	(text "J3: to the screen's 40-pin socket\n(pin numbers = Raspberry Pi header numbers)\nLowest colour bits R0, G0, B0 (pins 38, 32, 7) and R1, B1 (pins 40, 29) tied to GND:\n13-bit colour (4 red, 5 green, 4 blue). R1 and B1 gave up their P4 pins to DE and PCLK."
 		(at 50.8 142.24 0)
 		(effects
@@ -6292,6 +6282,11 @@
 		)
 		(uuid "f4df8946-0c07-4a35-8960-2b1dacf212f2")
 	)
+  (text "J2: plugs straight onto the main board's (rev 2027.01) 10-pin J4 Link header.\nOn the board J2 is turned round to face J4: pin 1 (D+) is on the right, seen from the screen side.\nPins 1/2 USB D+/D-: from the rear USB-C port by way of the main board, to GPIO 25/24, the P4's own\nUSB serial port (flashing and the log). Not yet tried on a board.\nSDA/SCL: the P4 board's own I2C bus (GPIO 7/8, its 2.2k pull-ups), shared with its audio codec (0x18).\nOn the main board: TCA9554 (0x20) reads the dial and buttons.\nINT: the TCA9554's open-drain interrupt, pulled up by R1 (the main board has none), to GPIO 6.\n+5V: from the rear USB-C port by way of the main board.\nPin 10 AUDIO: not connected; the P4 board drives its own speaker."
+    (at 281.94 63.5 0)
+    (effects (font (size 1.27 1.27)) (justify left))
+    (uuid "8ee1c58d-d937-40b3-a9e5-ccde45d37887")
+  )
 	(symbol
 		(lib_id "power:PWR_FLAG")
 		(at 233.68 48.26 180)

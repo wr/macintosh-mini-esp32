@@ -3,7 +3,7 @@
  *
  * The panel needs no init commands (Waveshare's Pi overlays only set pins and
  * timing). Wiring: 13-bit colour with data enable and both syncs, as on the P4
- * interposer for the main board rev 2027.02; the panel's unused low colour bits
+ * interposer for the main board rev 2027.01; the panel's unused low colour bits
  * are tied to ground. See docs/wiring.md.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later

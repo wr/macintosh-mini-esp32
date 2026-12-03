@@ -7195,7 +7195,7 @@
 			(justify left bottom mirror)
 		)
 	)
-	(gr_text "rev 2027.02"
+	(gr_text "rev 2027.01"
 		(at 142.490661 71.443496 0)
 		(layer "B.SilkS")
 		(uuid "7daac2f6-071d-41fa-b856-a7d5a6e9d882")

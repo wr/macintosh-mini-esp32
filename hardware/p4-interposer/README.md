@@ -1,6 +1,6 @@
 # P4 interposer
 
-A 52.1 × 58.6 mm, 2-layer KiCad 10 board that joins the Waveshare 2.8" DPI LCD to the Waveshare ESP32-P4-NANO-WIFI6-DB inside the Maclock, in place of the jumper wires in [docs/wiring.md](../../docs/wiring.md), and links both to the Macintosh Mini's [main board](https://github.com/wr/macintosh-mini/tree/main/maclock-pcb), rev 2027.02, the board behind the screen that the Pi build uses too. It's plain wiring plus one resistor: the main board passes on the 5 V supply and the USB data pair from the rear USB-C port and carries the chip that reads the dial and the buttons, so the P4 board reaches it over its own I2C bus. The USB pair takes two of the P4's pins from the screen, which leaves 13-bit colour.
+A 52.1 × 58.6 mm, 2-layer KiCad 10 board that joins the Waveshare 2.8" DPI LCD to the Waveshare ESP32-P4-NANO-WIFI6-DB inside the Maclock, in place of the jumper wires in [docs/wiring.md](../../docs/wiring.md), and links both to the Macintosh Mini's [main board](https://github.com/wr/macintosh-mini/tree/main/maclock-pcb), rev 2027.01, the board behind the screen that the Pi build uses too. It's plain wiring plus one resistor: the main board passes on the 5 V supply and the USB data pair from the rear USB-C port and carries the chip that reads the dial and the buttons, so the P4 board reaches it over its own I2C bus. The USB pair takes two of the P4's pins from the screen, which leaves 13-bit colour.
 
 It needs firmware to match: see [What the firmware needs](#what-the-firmware-needs).
 
@@ -63,17 +63,17 @@ The pixel clock passes through R2, a 0 Ω link beside the P4 board's pin, so a r
 
 ## Dial and buttons
 
-The main board's TCA9554 input chip (0x20) reads the dial and both buttons and pulls INT low whenever one of them changes, so the firmware only reads it then. It shares the P4 board's own I2C bus (GPIO 7 data, GPIO 8 clock) with its audio codec at 0x18. It runs from the main board's 3.0 V regulator, after the clock's power switch, so it answers whenever the clock is switched on. The main board has no fuel gauge any more: a battery, where one is fitted, is the port board's business, and nothing reports its charge.
+The main board's TCA9554 input chip (0x20) reads the dial and both buttons and pulls INT low whenever one of them changes, so the firmware only reads it then. It shares the P4 board's own I2C bus (GPIO 7 data, GPIO 8 clock) with its audio codec at 0x18. It runs from the main board's 3.0 V regulator, after the clock's power switch, so it answers whenever the clock is switched on. The main board has no fuel gauge any more: a battery, where one is fitted, is the power board's business, and nothing reports its charge.
 
 The main board has no pull-ups on SDA, SCL or INT. Waveshare's schematic shows 2.2 kΩ pull-ups for SDA and SCL on the P4 board, so the interposer adds none there. INT is an open-drain output, so R1 on the interposer pulls it up to the P4 board's 3.3 V.
 
 ## Power
 
-The port board behind the rear USB-C socket sends 5 V down its cable to the main board, which passes it through the clock's power switch to the link's two 5V pins. The interposer passes them straight to the P4 board's 5V pins and the screen. The 5 V tracks are 1.0 to 1.2 mm wide (0.8 mm for 2 mm past one via).
+The power board behind the rear USB-C socket sends 5 V down its cable to the main board, which passes it through the clock's power switch to the link's two 5V pins. The interposer passes them straight to the P4 board's 5V pins and the screen. The 5 V tracks are 1.0 to 1.2 mm wide (0.8 mm for 2 mm past one via).
 
 ## USB
 
-The rear USB-C socket's data pair comes the same way: port board, cable, main board, link pins 1 and 2, then GPIO 25 (D+) and 24 (D-). Those two pins are the P4's built-in USB serial port (USB-Serial-JTAG). According to Espressif's documents it can put the chip in download mode by itself, so it should flash the firmware, carry the log and the control link, and rescue a Mini that won't start, all through the rear port with the case closed. The P4 board's own USB-C port still works as before, for the bench. The two tracks are plain 0.15 mm ones, not a matched pair: this port runs at 12 Mbit/s, where that doesn't matter at this length.
+The rear USB-C socket's data pair comes the same way: power board, cable, main board, link pins 1 and 2, then GPIO 25 (D+) and 24 (D-). Those two pins are the P4's built-in USB serial port (USB-Serial-JTAG). According to Espressif's documents it can put the chip in download mode by itself, so it should flash the firmware, carry the log and the control link, and rescue a Mini that won't start, all through the rear port with the case closed. The P4 board's own USB-C port still works as before, for the bench. The two tracks are plain 0.15 mm ones, not a matched pair: this port runs at 12 Mbit/s, where that doesn't matter at this length.
 
 The link's AUDIO pin is left unconnected. P4 builds play sound through the P4 board's own speaker amplifier, and a 100 kΩ resistor on the main board holds that pin low.
 
@@ -98,7 +98,7 @@ The link's AUDIO pin is left unconnected. P4 builds play sound through the P4 bo
 | R1 | 1 | 10 kΩ 1% 0402 — UNI-ROYAL `0402WGF1002TCE` | [`C25744`](https://www.lcsc.com/product-detail/C25744.html) | P4 |
 | R2 | 1 | 0 Ω 0402 — UNI-ROYAL `0402WGF0000TCE` | [`C17168`](https://www.lcsc.com/product-detail/C17168.html) | Screen |
 
-Both sides carry parts, so order two-sided assembly; J2 and J4 are through-hole. J3's footprint, in `p4-interposer.pretty`, follows Liansheng's drawing: its pads are a little longer than KiCad's standard ones, and it has two holes for the header's locating pegs. Order red solder mask and white silkscreen, like the other rev 2027.02 boards. The screen side carries one white label, THIS SIDE FACING SCREEN, with the lettering cut out of it; J2's pin names, the open-hardware logo and the character are plain white, as on the Pi interposer. The branding is on the P4 side. The schematic carries the same `MPN` and `LCSC` fields, so a BOM exported from it matches this table. LCSC's page for J2 gives its height as 8.5 mm, which is wrong: XFCN's drawing on the same page shows 3.55 mm.
+Both sides carry parts, so order two-sided assembly; J2 and J4 are through-hole. J3's footprint, in `p4-interposer.pretty`, follows Liansheng's drawing: its pads are a little longer than KiCad's standard ones, and it has two holes for the header's locating pegs. Order red solder mask and white silkscreen, like the other rev 2027.01 boards. The screen side carries one white label, THIS SIDE FACING SCREEN, with the lettering cut out of it; J2's pin names, the open-hardware logo and the character are plain white, as on the Pi interposer. The branding is on the P4 side. The schematic carries the same `MPN` and `LCSC` fields, so a BOM exported from it matches this table. LCSC's page for J2 gives its height as 8.5 mm, which is wrong: XFCN's drawing on the same page shows 3.55 mm.
 
 Two more items aren't part of the board order. The owner supplies and fits them: the printed post from [`../p4-spacer/`](../p4-spacer/), and a piece of double-sided foam mounting tape about 1 mm thick, enough to cover the post's 8 mm end.
 

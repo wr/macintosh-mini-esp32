@@ -2,7 +2,7 @@
 
 ## The screen
 
-The Waveshare 2.8inch DPI LCD has a 40-pin socket laid out like a Raspberry Pi header. On a Pi it runs in 18-bit colour; here it gets 13 bits (4 red, 5 green, 4 blue), and its unused low colour bits are tied to ground. The screen needs both syncs: without them it keeps its backlight off. This is the wiring of the [P4 interposer](../hardware/p4-interposer/) for the main board rev 2027.02, so jumper wires and the board run the same firmware.
+The Waveshare 2.8inch DPI LCD has a 40-pin socket laid out like a Raspberry Pi header. On a Pi it runs in 18-bit colour; here it gets 13 bits (4 red, 5 green, 4 blue), and its unused low colour bits are tied to ground. The screen needs both syncs: without them it keeps its backlight off. This is the wiring of the [P4 interposer](../hardware/p4-interposer/) for the main board rev 2027.01, so jumper wires and the board run the same firmware.
 
 Screen pins are numbered the Raspberry Pi way (pin 1 is 3.3 V, pin 2 is 5 V). Board pins are on the two 26-pin headers of the ESP32-P4-NANO, seen from the top with the USB-C port up; pin 1 of each header is at the top left.
 
@@ -40,7 +40,7 @@ The screen timing comes from Waveshare's own Raspberry Pi overlays: 480 × 640 v
 
 ## The link to the main board
 
-The main board rev 2027.02 has a 10-pin `Link` header. GPIO 24 and 25 are the P4's own USB serial port, which the rear USB-C socket reaches through the link; the dial and buttons sit behind the main board's TCA9554 on I2C. The firmware doesn't read that chip yet, so for now the dial and buttons do nothing.
+The main board rev 2027.01 has a 10-pin `Link` header. GPIO 24 and 25 are the P4's own USB serial port, which the rear USB-C socket reaches through the link; the dial and buttons sit behind the main board's TCA9554 on I2C. The firmware doesn't read that chip yet, so for now the dial and buttons do nothing.
 
 | Signal | Link pin | Board header and pin | Board GPIO |
 |---|---|---|---|

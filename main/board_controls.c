@@ -10,7 +10,7 @@
  *   and the board sleeps until SW1 is pressed again.
  * - SW2 (left) restarts the Mac when let go; held for 10 s, it starts setup.
  *
- * Pins: on the main board rev 2027.02 the dial and buttons sit behind its
+ * Pins: on the main board rev 2027.01 the dial and buttons sit behind its
  * TCA9554 on I2C, which this file doesn't read yet (CONTROLS_WIRED is 0): the
  * pins they used to have (GPIO 20, 21, 36) are the screen's now. Until it
  * does, the dial stays where the settings left it and only the USB "press"
@@ -176,7 +176,7 @@ void board_controls_init(controls_action_fn fn)
 	};
 	gpio_config(&in);
 	xTaskCreatePinnedToCore(controls_task, "controls", 3072, NULL, 7, NULL, 0);
-	if (!CONTROLS_WIRED) ESP_LOGW(TAG, "dial and buttons not read yet (main board rev 2027.02's I2C chip)");
+	if (!CONTROLS_WIRED) ESP_LOGW(TAG, "dial and buttons not read yet (main board rev 2027.01's I2C chip)");
 }
 
 /* Sleep until the INT line goes low: a button press or a turn of the dial (GPIO 6 is a

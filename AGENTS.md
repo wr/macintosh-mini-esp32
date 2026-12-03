@@ -89,7 +89,7 @@ tests/                   tests of the firmware's own logic, run on the build mac
 tools/gen_cpu.sh         builds upstream's 68k code generators for the build machine
 tools/gen_setup_os8.py   the setup screen's fonts, Trash and Apple logo, from the Mac OS 8.1 disk (build time)
 docs/wiring.md           screen wiring
-hardware/p4-interposer/  plug-in board: screen, P4 board, link to the main board rev 2027.02 (KiCad 10)
+hardware/p4-interposer/  plug-in board: screen, P4 board, link to the main board rev 2027.01 (KiCad 10)
 hardware/p4-spacer/      printed post that stops the interposer tipping toward the screen (build123d;
                          build.sh runs the tests and writes the STL and STEP)
 ```
@@ -126,13 +126,13 @@ hardware/p4-spacer/      printed post that stops the interposer tipping toward t
   ESP-IDF only restarts the scan for this on the S3, so `board_lcd.c` checks for an underrun at
   each frame end and restarts the panel in that vertical blank.
 - Screen: 13-bit colour (RGB565 frame buffer, low bits left unwired), the pin map of the P4
-  interposer for the main board rev 2027.02 (`docs/wiring.md`). GPIO 24, 25 stay free: they are the
+  interposer for the main board rev 2027.01 (`docs/wiring.md`). GPIO 24, 25 stay free: they are the
   P4's own USB serial port, which the rear USB-C socket reaches. The panel needs both syncs: without
   them it keeps its backlight off.
 - Screen: `pclk_active_neg` is 0. With 1 the panel reads the colour lines as they change, which
   shows as pink greys and noise in one-pixel patterns. The control link's `lines`, `ramp` and `bars`
   commands draw test pictures for this and for a wrong colour wire.
-- Dial and buttons: on rev 2027.02 they sit behind the main board's TCA9554 (I2C 0x20, INT on
+- Dial and buttons: on rev 2027.01 they sit behind the main board's TCA9554 (I2C 0x20, INT on
   GPIO 6). `board_controls.c` doesn't read it yet (`CONTROLS_WIRED` 0), so they do nothing.
 - The Mac OS software (Maclock Status and Maclock Setup) lives in github.com/wr/maclock-software,
   with `MiniLink.h`, the requests and replies it uses, and its releases carry `Maclock.sit`. It
