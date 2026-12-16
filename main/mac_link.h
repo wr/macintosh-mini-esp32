@@ -22,9 +22,6 @@ typedef struct {
 	char ssid[33];
 	int rssi;	/* dBm */
 	char ip[16];
-	int battery;	/* percent, or -1 with no reading */
-	bool charging;
-	bool battery_made_up;	/* no fuel gauge yet: a fixed reading */
 	int chime;	/* 1 to mac_link_chime_count() in settings_chimes' order, 0 for none */
 	bool dim_on;
 	int dim_from, dim_until;	/* minutes after midnight, or DIM_SUNSET and DIM_SUNRISE */

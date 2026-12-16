@@ -1,9 +1,11 @@
 /*
  * control.cpp - the USB control link
  *
- * The board's USB-C port is a USB-to-serial bridge on UART0, which also
- * carries the log. Lines typed into it are commands; tools/mac.py speaks
- * this protocol. Replies start with "@" so they can be picked out of the log.
+ * Two ports carry the log and take commands, one a line: UART0, behind the
+ * USB-to-serial bridge on the P4 board's own USB-C port, and the P4's built-in
+ * USB serial port (GPIO 24 and 25), which on rev 2027.01 is the socket at the
+ * back of the case. tools/mac.py speaks this protocol on either. A reply goes
+ * to the port that asked, and starts with "@" so it can be picked out of the log.
  *
  *   shot              screenshot: "@SHOT w h bits rowbytes", then the
  *                     palette and rows as base64 lines "@D ...", then "@END"
@@ -50,6 +52,8 @@
 #include "driver/gpio.h"
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -59,10 +63,25 @@
 
 static SemaphoreHandle_t out_lock;
 
-static void out(const char *s, size_t n)
+enum port_t { PORT_UART, PORT_USB, PORTS };
+
+static port_t asked;	/* where the command being handled came from */
+static bool usb_ok;	/* the built-in port's driver is in */
+static volatile bool usb_stalled;	/* nobody took the last reply there: drop the rest of it */
+
+static void out_to(port_t port, const char *s, size_t n)
 {
-	uart_write_bytes(CONSOLE_UART, s, n);
+	if (port == PORT_UART) {
+		uart_write_bytes(CONSOLE_UART, s, n);
+		return;
+	}
+	/* Unlike the bridge, this port stops taking bytes when the program on the
+	 * computer goes away: don't wait a second for every line of a screenshot */
+	if (usb_stalled || !usb_serial_jtag_is_connected()) return;
+	if (usb_serial_jtag_write_bytes(s, n, pdMS_TO_TICKS(1000)) == 0) usb_stalled = true;
 }
+
+static void out(const char *s, size_t n) { out_to(asked, s, n); }
 
 static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -279,12 +298,13 @@ static volatile bool chime_playing;	/* one chime at a time: the player's buffers
 
 static void chime_task(void *arg)
 {
+	port_t port = (port_t)(intptr_t)arg;	/* another command may come in from the other port meanwhile */
 	char path[96], why[200], reply[220];
 	int n = 0;
 	if (!settings_chime_path(path, sizeof(path), true, why, sizeof(why))) n = snprintf(reply, sizeof(reply), "@ERR %s\n", why);
 	else if (!audio_play_chime(path)) n = snprintf(reply, sizeof(reply), "@ERR %s didn't play\n", path);
 	else n = snprintf(reply, sizeof(reply), "@OK\n");
-	out(reply, n < (int)sizeof(reply) ? n : (int)sizeof(reply) - 1);
+	out_to(port, reply, n < (int)sizeof(reply) ? n : (int)sizeof(reply) - 1);
 	chime_playing = false;
 	vTaskDelete(NULL);
 }
@@ -358,7 +378,7 @@ static void handle(char *line)
 			return;
 		}
 		chime_playing = true;
-		if (xTaskCreatePinnedToCore(chime_task, "chime", 12288, NULL, 5, NULL, 0) != pdPASS) {
+		if (xTaskCreatePinnedToCore(chime_task, "chime", 12288, (void *)(intptr_t)asked, 5, NULL, 0) != pdPASS) {
 			chime_playing = false;
 			out("@ERR no memory\n", 15);
 		}
@@ -465,20 +485,38 @@ static void handle(char *line)
 	if (strcmp(line, "shot") != 0) out("@OK\n", 4);
 }
 
+/* Bytes from one port: each whole line is a command */
+static void take(port_t port, const uint8 *p, int n)
+{
+	static char line[PORTS][1500];	/* radio update lines carry 1368 base64 characters */
+	static size_t len[PORTS];
+	for (; n > 0; n--, p++) {
+		if (*p == '\r' || *p == '\n') {
+			line[port][len[port]] = 0;
+			if (len[port]) {
+				asked = port;
+				if (port == PORT_USB) usb_stalled = false;
+				handle(line[port]);
+			}
+			len[port] = 0;
+		} else if (len[port] < sizeof(line[port]) - 1) {
+			line[port][len[port]++] = (char)*p;
+		}
+	}
+}
+
+/* One task for both ports, so commands never run at the same time and the
+ * second port costs no stack */
 static void control_task(void *arg)
 {
-	static char line[1500];	/* radio update lines carry 1368 base64 characters */
-	size_t len = 0;
+	static uint8 buf[256];
 	for (;;) {
-		uint8 c;
-		if (uart_read_bytes(CONSOLE_UART, &c, 1, portMAX_DELAY) != 1) continue;	/* 8 KB ring below */
-		if (c == '\r' || c == '\n') {
-			line[len] = 0;
-			if (len) handle(line);
-			len = 0;
-		} else if (len < sizeof(line) - 1) {
-			line[len++] = (char)c;
-		}
+		/* Returns when the buffer is full or after 10 ms, so that's how long the
+		 * other port can wait; 8 KB ring below */
+		int n = uart_read_bytes(CONSOLE_UART, buf, sizeof(buf), pdMS_TO_TICKS(10));
+		if (n > 0) take(PORT_UART, buf, n);
+		if (!usb_ok) continue;
+		while ((n = usb_serial_jtag_read_bytes(buf, sizeof(buf), 0)) > 0) take(PORT_USB, buf, n);
 	}
 }
 
@@ -487,5 +525,11 @@ void control_init(void)
 	out_lock = xSemaphoreCreateMutex();
 	uart_driver_install(CONSOLE_UART, 8192, 8192, 0, NULL, 0);
 	uart_vfs_dev_use_driver(CONSOLE_UART);
+	/* On-chip RAM is short, so only room for one command and a little of the
+	 * log: whoever sends a command waits for its answer before the next */
+	usb_serial_jtag_driver_config_t usb = {.tx_buffer_size = 2048, .rx_buffer_size = 2048};
+	usb_ok = usb_serial_jtag_driver_install(&usb) == ESP_OK;
+	if (usb_ok) usb_serial_jtag_vfs_use_driver();	/* the log there goes through it too */
+	else ESP_LOGW("control", "the built-in USB port carries the log only");
 	xTaskCreatePinnedToCore(control_task, "control", 4096, NULL, 6, NULL, 0);
 }

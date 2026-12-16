@@ -39,7 +39,8 @@ failed=0
 for test in "$HERE"/test_*.c; do
 	name="$(basename "$test" .c)"
 	$CC $FLAGS -DBOARD_CARD_DIR='"card"' $INCLUDES -o "$OUT/$name" \
-		"$test" "$ROOT/main/disks.c" "$ROOT/main/downloads.c" "$HERE/stubs/stubs.c" "$OUT/miniz.o"
+		"$test" "$ROOT/main/disks.c" "$ROOT/main/downloads.c" "$ROOT/main/controls_logic.c" \
+		"$HERE/stubs/stubs.c" "$OUT/miniz.o"
 	# The card is a folder named "card", in a new folder the test runs in
 	run="$(mktemp -d "$OUT/$name.XXXXXX")"
 	mkdir "$run/card"
