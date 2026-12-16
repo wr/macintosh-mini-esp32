@@ -112,9 +112,9 @@ static int status_block(int code, uint8 *p)
 		mac_link_get(&s);
 		memset(p, 0, kStatusSize);
 		put16(p, kVersion);
-		put16(p + 2, (s.battery >= 0 ? 1 : 0) | (s.charging ? 2 : 0) | (s.battery_made_up ? 4 : 0) |
-		                 (s.wifi ? 8 : 0) | (s.dim_on ? 16 : 0) | (mac_link_restart_asked() ? 64 : 0));
-		put16(p + 4, s.battery);
+		/* No battery flags (1, 2, 4): no board tells the P4 its battery's level */
+		put16(p + 2, (s.wifi ? 8 : 0) | (s.dim_on ? 16 : 0) | (mac_link_restart_asked() ? 64 : 0));
+		put16(p + 4, -1);
 		put16(p + 6, s.rssi);
 		put16(p + 8, s.chime);
 		put16(p + 10, mac_link_chime_count());

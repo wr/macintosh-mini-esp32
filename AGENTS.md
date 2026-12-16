@@ -26,7 +26,10 @@ python3 tools/mac.py log 20             # 20 seconds of log without resetting th
 tests/run.sh                            # the tests, on this computer (no board, no ESP-IDF)
 tests/check.sh                          # quick checks: scripts parse, SPDX lines, version.txt
 ```
-The serial link runs at 921600 baud. The board's USB-serial bridge resets the P4 when DTR and RTS
+The log and the control link are on two ports: the P4 board's own USB-C port (a USB-serial bridge on
+UART0), and the P4's built-in USB serial port (GPIO 24, 25), which is the rear socket on rev 2027.01.
+`tools/mac.py --port` picks one; a reply goes to the port that asked. The built-in port hasn't been
+tried yet. The bridge runs at 921600 baud. The board's USB-serial bridge resets the P4 when DTR and RTS
 change one at a time, so open the port the way `tools/mac.py` does, not with a plain terminal.
 
 ## The C5 radio
@@ -135,13 +138,16 @@ hardware/p4-spacer/      printed post that stops the interposer tipping toward t
 - Screen: `pclk_active_neg` is 0. With 1 the panel reads the colour lines as they change, which
   shows as pink greys and noise in one-pixel patterns. The control link's `lines`, `ramp` and `bars`
   commands draw test pictures for this and for a wrong colour wire.
-- Dial and buttons: on rev 2027.01 they sit behind the main board's TCA9554 (an input chip, I2C
-  0x20, on the bus the codec uses: `board_i2c.c`). The chip pulls INT (GPIO 6) low when one changes
-  and lets go when it's read, so `board_controls.c` reads it then, and every 100 ms in case. What
-  the levels mean (dial steps, debounce, the 10-second hold) is in `controls_logic.c`, which has no
-  hardware in it. Without the chip (a P4 board alone) they do nothing and it's looked for every 2 s.
-  Asleep, the dial and left button are made outputs so only the right button wakes the board.
-  Not yet tried on a rev 2027.01 main board: none exists yet.
+- Dial and buttons: on rev 2027.01 the main board passes them through the link to a TCA9554 on the
+  P4 interposer (an input chip, I2C 0x20, on the bus the codec uses: `board_i2c.c`; P0 dial B, P1
+  dial A, P2 SW1, P3 SW2). The chip pulls INT (GPIO 6) low when one changes and lets go when it's
+  read, so `board_controls.c` reads it then, and every 100 ms in case. What the levels mean (dial
+  steps, debounce, the 10-second hold) is in `controls_logic.c`, which has no hardware in it.
+  Without the chip (a P4 board without the interposer) they do nothing and it's looked for every
+  2 s. Asleep, the dial and left button are made outputs so only the right button wakes the board.
+  Not yet tried on rev 2027.01 boards: none exist yet.
+- No board tells the P4 its battery's level, so the 'MS' reply has no battery flags and Mac OS shows
+  no battery, as on the Pi.
 - The Mac OS software (Maclock Status and Maclock Setup) lives in github.com/wr/maclock-software,
   with `MiniLink.h`, the requests and replies it uses, and its releases carry `Maclock.sit`. It
   writes requests to the modem port and reads the replies; the

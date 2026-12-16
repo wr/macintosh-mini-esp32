@@ -31,7 +31,7 @@ static const char *TAG = "mac_link";
 enum { CHANGED_CHIME = 1, CHANGED_DIM = 2, CHANGED_TIMES = 4, CHANGED_LEVEL = 8, CHANGED_TZ = 16, CHANGED_NAME = 32, CHANGED_PASSWORD = 64 };
 
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
-static mac_link_state_t state = {.battery = -1, .tz = -1};	/* under lock */
+static mac_link_state_t state = {.tz = -1};	/* under lock */
 static unsigned changed, changes;	/* under lock; changes counts calls, to see one that came in while saving */
 static volatile bool playing;
 static TaskHandle_t worker;
@@ -67,8 +67,6 @@ static void refresh(void)
 	s.wifi = net_signal(s.ssid, sizeof(s.ssid), &s.rssi);
 	const char *ip = net_ip();
 	if (s.wifi && ip) strlcpy(s.ip, ip, sizeof(s.ip));
-	s.battery = 82;
-	s.battery_made_up = true;
 	settings_t set;
 	settings_load(&set);
 	s.chime = chime_number(set.chime);

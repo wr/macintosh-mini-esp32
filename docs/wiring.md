@@ -40,19 +40,19 @@ The screen timing comes from Waveshare's own Raspberry Pi overlays: 480 × 640 v
 
 ## The link to the main board
 
-The main board rev 2027.01 has a 10-pin `Link` header. GPIO 24 and 25 are the P4's own USB serial port, which the rear USB-C socket reaches through the link; the dial and buttons sit behind the main board's TCA9554 on I2C. The firmware reads that chip (0x20) on GPIO 7 and 8 whenever its INT line on GPIO 6 goes low.
+The main board rev 2027.01 has a 10-pin `Link` header. GPIO 24 and 25 are the P4's own USB serial port, which the rear USB-C socket reaches through the link; the dial's two contacts and the two buttons come through the link too, each closing to ground, to a TCA9554 input chip on the interposer. The firmware reads that chip (I2C address 0x20) on left 3 (GPIO 7, data) and left 5 (GPIO 8, clock) whenever its INT line on right 12 (GPIO 6, with 10 kΩ up to 3.3 V) goes low. Jumper wires alone leave the dial and buttons unread.
 
 | Signal | Link pin | Board header and pin | Board GPIO |
 |---|---|---|---|
 | USB D+ | 1 | left 19 | 25 |
 | USB D- | 2 | left 18 | 24 |
-| SDA | 3 | left 3 | 7 |
-| SCL | 4 | left 5 | 8 |
+| Dial B | 3 | TCA9554 P0 | |
+| Dial A | 4 | TCA9554 P1 | |
 | Ground | 5 | right 10 | GND |
 | 5 V | 6 | left 4 | 5V |
 | 5 V | 7 | right 1 | 5V |
 | Ground | 8 | right 18 | GND |
-| INT, with 10 kΩ up to 3.3 V | 9 | right 12 | 6 |
-| AUDIO | 10 | not connected | |
+| Right button (SW1) | 9 | TCA9554 P2 | |
+| Left button (SW2) | 10 | TCA9554 P3 | |
 
-While the firmware runs, the P4's own USB port carries the log. To flash through it, hold BOOT and press RESET first. GPIO 36 (data enable) is a strapping pin, but GPIO 35 decides the boot mode. GPIO 6 is also wired to the ESP32-C5 radio's IO2, which on the C5 is only JTAG TMS, so it's free to use.
+While the firmware runs, the P4's own USB port carries the log and takes the same commands as the P4 board's USB-C port (`tools/mac.py`; not yet tried on it). To flash through it, hold BOOT and press RESET first. GPIO 36 (data enable) is a strapping pin, but GPIO 35 decides the boot mode. GPIO 6 is also wired to the ESP32-C5 radio's IO2, which on the C5 is only JTAG TMS, so it's free to use.
