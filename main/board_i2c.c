@@ -1,6 +1,6 @@
 /*
  * board_i2c.c - the NANO's I2C bus (GPIO 7 SDA, GPIO 8 SCL), which the
- * speaker's codec and the main board's input chip share
+ * speaker's codec and the interposer's input chip share
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */

@@ -1,9 +1,9 @@
 /*
  * controls_logic.h - what the dial's and buttons' levels mean
  *
- * Takes the main board's input chip's port byte and the time, and says how
- * bright the screen should be and which button action is due. No hardware in
- * here, so the tests in tests/ run it as it is.
+ * Takes the input chip's port byte and the time, and says how bright the
+ * screen should be and which button action is due. No hardware in here, so the
+ * tests in tests/ run it as it is.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -16,12 +16,13 @@
 extern "C" {
 #endif
 
-/* The main board rev 2027.01's TCA9554: a bit is 1 when the button is up or
- * the dial's contact is open, 0 when it is to ground */
+/* The P4 interposer rev 2027.01's TCA9554, which the main board's dial and
+ * buttons reach through the link: a bit is 1 when the button is up or the
+ * dial's contact is open, 0 when it is to ground */
 #define CONTROLS_DIAL_B 0x01
 #define CONTROLS_DIAL_A 0x02
-#define CONTROLS_SW2 0x04	/* left: restart the Mac; held 10 s, setup */
-#define CONTROLS_SW1 0x08	/* right: shut down */
+#define CONTROLS_SW1 0x04	/* right: shut down */
+#define CONTROLS_SW2 0x08	/* left: restart the Mac; held 10 s, setup */
 #define CONTROLS_ALL_UP 0xFF	/* also what a missing chip counts as */
 
 typedef struct {

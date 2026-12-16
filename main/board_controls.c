@@ -1,19 +1,19 @@
 /*
  * board_controls.c - the Maclock's brightness dial and two buttons
  *
- * On the main board rev 2027.01 they sit behind its TCA9554, an input chip on
- * the NANO's I2C bus (address 0x20): P0 dial B, P1 dial A, P2 SW2 (left),
- * P3 SW1 (right). The chip pulls its INT line (GPIO 6) low when any of them
- * changes and lets go once its inputs are read, so the chip is read then, and
- * every 100 ms in case a change was missed. What the levels mean is in
- * controls_logic.c:
+ * On rev 2027.01 the main board passes them through the link to a TCA9554 on
+ * the P4 interposer, an input chip on the NANO's I2C bus (address 0x20): P0
+ * dial B, P1 dial A, P2 SW1 (right), P3 SW2 (left). The chip pulls its INT
+ * line (GPIO 6) low when any of them changes and lets go once its inputs are
+ * read, so the chip is read then, and every 100 ms in case a change was
+ * missed. What the levels mean is in controls_logic.c:
  * - The dial brightens clockwise; brightness eases into each new level and
  *   goes through a gamma curve so the whole arc is useful.
  * - SW1 (right) shuts down: PRAM and disks are saved, the screen goes dark
  *   and the board sleeps until SW1 is pressed again.
  * - SW2 (left) restarts the Mac when let go; held for 10 s, it starts setup.
  *
- * Without the chip (a P4 board on its own, or the main board unplugged) the
+ * Without the chip (a P4 board on its own, without the interposer) the
  * dial stays where the settings left it, only the USB "press" command and the
  * web page work the buttons, and the chip is looked for again every 2 s.
  *
@@ -133,7 +133,7 @@ static void controls_task(void *arg)
 				last_read_ms = now;
 				if (chip_read(REG_INPUT, &p) != ESP_OK) {
 					/* A chip that stopped answering is not a button let go */
-					ESP_LOGW(TAG, "the main board's input chip stopped answering");
+					ESP_LOGW(TAG, "the input chip stopped answering");
 					chip_ok = false;
 					port = CONTROLS_ALL_UP;
 					last_probe_ms = now;
@@ -149,7 +149,7 @@ static void controls_task(void *arg)
 		} else if (now - last_probe_ms >= PROBE_MS) {
 			last_probe_ms = now;
 			if (chip_start()) {
-				ESP_LOGI(TAG, "the main board's input chip answers");
+				ESP_LOGI(TAG, "the input chip answers");
 				chip_ok = true;
 				last_read_ms = now;
 				restart = true;
@@ -201,7 +201,7 @@ void board_controls_init(controls_action_fn fn)
 	};
 	if (bus && i2c_master_bus_add_device(bus, &dev, &chip) != ESP_OK) chip = NULL;
 	chip_ok = chip_start();
-	if (!chip_ok) ESP_LOGW(TAG, "no input chip at I2C 0x%02X (main board rev 2027.01): dial and buttons off", CHIP_ADDR);
+	if (!chip_ok) ESP_LOGW(TAG, "no input chip at I2C 0x%02X (P4 interposer rev 2027.01): dial and buttons off", CHIP_ADDR);
 
 	xTaskCreatePinnedToCore(controls_task, "controls", 3072, NULL, 7, &task, 0);
 	esp_err_t err = gpio_install_isr_service(0);
